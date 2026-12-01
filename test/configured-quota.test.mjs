@@ -81,6 +81,28 @@ test('quotaV1FromSummary converts fraction buckets to bounded percent rows with 
   assert.equal('value' in weekly, false);
 });
 
+test('quota groups follow the service response instead of a fixed model list', () => {
+  const summary = { groups: [
+    { displayName: 'Gemini 4 Neon', buckets: [{ displayName: 'Weekly', remainingFraction: 0.8 }] },
+    { displayName: 'Claude Opus 5.5', buckets: [{ displayName: 'Weekly', remainingFraction: 0.6 }] },
+    { displayName: 'Claude Sonnet 5.5', buckets: [{ displayName: 'Weekly', remainingFraction: 0.4 }] },
+  ] };
+  const entries = quotaV1FromSummary(summary, observedAt).entries;
+  assert.deepEqual(entries.map(entry => [entry.label, entry.percentRemaining]), [
+    ['Gemini 4 Neon', 80], ['Claude Opus 5.5', 60], ['Claude Sonnet 5.5', 40],
+  ]);
+  assert.equal(entries.some(entry => /gpt/i.test(entry.label)), false);
+});
+
+test('uses the current Claude group label for the legacy Google quota group', () => {
+  const summary = { groups: [
+    { displayName: 'Claude and GPT models', buckets: [{ displayName: 'Weekly', remainingFraction: 0.6 }] },
+    { displayName: 'Other GPT models', buckets: [{ displayName: 'Weekly', remainingFraction: 0.4 }] },
+  ] };
+  assert.deepEqual(quotaV1FromSummary(summary, observedAt).entries.map(entry => entry.label),
+    ['Claude models', 'Other GPT models']);
+});
+
 test('quotaV1FromSummary clamps fractions, dedupes names, bounds text and falls back to a status row', () => {
   const summary = { buckets: [
     { displayName: 'Same', window: 'weekly', remainingFraction: 1.5 },

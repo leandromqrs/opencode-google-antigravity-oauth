@@ -51,7 +51,8 @@ export function quotaV1FromSummary(summary: unknown, observedAt: string): QuotaV
     for (const rawGroup of root.groups) {
       const group = object(rawGroup);
       if (!group) continue;
-      collect(group.buckets, displayText(group.displayName, 80));
+      const name = displayText(group.displayName, 80);
+      collect(group.buckets, name === 'Claude and GPT models' ? 'Claude models' : name);
     }
   }
   collect(root?.buckets);
