@@ -31,6 +31,23 @@ test('native request diagnostics distinguish local header, affinity, HTTP and ti
   }
 });
 
+test('historical tools that are not currently declared receive an availability warning', async () => {
+  const f = fixture();
+  const messages = [
+    { role: 'assistant', content: [{ type: 'tool-call', id: 'old-id', name: 'previous-tool', input: {} }] },
+    { role: 'tool', content: [{ type: 'tool-result', id: 'old-id', name: 'previous-tool', result: { type: 'text', value: 'done' } }] },
+    { role: 'user', content: [{ type: 'text', text: 'continue' }] },
+  ];
+  const current = { type: 'tool', name: 'current-tool', description: '', inputSchema: { type: 'object' } };
+  const result = await f.lower({ messages, tools: [current], system: [{ type: 'text', text: 'Original instructions' }] });
+  assert.match(result.input.systemInstruction.parts.at(-1).text, /Only call tools declared in the current request/);
+  assert.equal(result.input.systemInstruction.parts[0].text, 'Original instructions');
+  assert.deepEqual(result.input.tools.map(tool => tool.name), ['current_tool']);
+  assert.equal(result.input.contents[0].parts[0].functionCall.name, 'previous_tool');
+  const declared = await f.lower({ messages, tools: [current, { ...current, name: 'previous-tool' }] });
+  assert.equal(declared.input.systemInstruction, undefined);
+});
+
 test('chronological system text updates preserve order and use the native Gemini escaped wrapper', async () => {
   const f = fixture();
   const result = await f.lower({
@@ -241,14 +258,22 @@ test('input diagnostics identify only fixed boundary stages, never values or unk
   }
 });
 
-test('freeform tools are omitted from the lowered request while function tools are kept', async () => {
+test('freeform tools are declared through their input schema so history calls stay callable', async () => {
   const f = fixture();
+  const schema = { type: 'object', properties: { code: { type: 'string' } }, required: ['code'] };
   const lowered = await f.lower({ tools: [
-    { name: 'probe', description: '', inputSchema: { type: 'object' }, freeform: { type: 'text' } },
+    { name: 'probe', description: 'run code', inputSchema: schema, freeform: { type: 'text' } },
     { type: 'tool', name: 'keep', description: '', inputSchema: { type: 'object' } },
   ] });
-  assert.ok(!JSON.stringify(lowered).includes('probe'));
-  assert.ok(JSON.stringify(lowered).includes('keep'));
+  assert.deepEqual(lowered.input.tools.map(tool => [tool.name, tool.parametersJsonSchema]), [['probe', schema], ['keep', { type: 'object' }]]);
+  assert.ok(!JSON.stringify(lowered.input.tools).includes('freeform'));
+  const messages = [
+    { role: 'assistant', content: [{ type: 'tool-call', id: 'old', name: 'probe', input: { code: 'x' } }] },
+    { role: 'tool', content: [{ type: 'tool-result', id: 'old', name: 'probe', result: { type: 'text', value: 'done' } }] },
+    { role: 'user', content: [{ type: 'text', text: 'continue' }] },
+  ];
+  const withHistory = await f.lower({ messages, tools: [{ name: 'probe', description: '', inputSchema: schema, freeform: { type: 'text' } }] });
+  assert.equal(withHistory.input.systemInstruction, undefined);
 });
 
 test('native tool output schemas map to bounded response JSON schemas without dropping constraints', async () => {

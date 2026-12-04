@@ -45,13 +45,29 @@ function neutralizeSystemText(text: string): string {
   for (const [from, to] of remoteFilteredSystemReferences) result = result.split(from).join(to);
   return result;
 }
+type NativeOutputStage = 'native_output_text_revision' | 'native_output_text_signature' | 'native_output_text_limit'
+  | 'native_output_tool_name' | 'native_output_tool_args' | 'native_output_tool_limit' | 'native_output_tool_duplicate'
+  | 'native_output_tool_id' | 'native_output_part' | 'native_output_finish' | 'native_output_malformed_function_call';
+type ToolNameMatch = 'case_mismatch' | 'normalized_match' | 'ambiguous' | 'history_only' | 'unmatched';
+type ToolNameDiagnostic = { match: ToolNameMatch; declared: number; history: number };
+class NativeOutputError extends Error {
+  constructor(readonly stage: NativeOutputStage, readonly toolDiagnostic?: ToolNameDiagnostic) { super('Invalid native output'); }
+}
 function outputError(error?: unknown): AIError {
   const code = isOfflineInferenceError(error) && ['invalid', 'unsupported', 'remote', 'limit', 'truncated', 'closed', 'cancelled', 'transport'].includes(error.code) ? error.code : 'unsupported';
-  const stage = isOfflineInferenceError(error) ? ['framing', 'response', 'native_usage', 'http_400', 'http_401', 'http_403', 'http_429', 'http_429_capacity', 'http_429_quota', 'http_429_rate', 'http_5xx', 'http_error'].includes(error.stage ?? '') ? error.stage : 'transport' : 'native_output';
+  const stage = error instanceof NativeOutputError ? error.stage : isOfflineInferenceError(error) ? ['framing', 'response', 'native_usage', 'http_400', 'http_401', 'http_403', 'http_429', 'http_429_capacity', 'http_429_quota', 'http_429_rate', 'http_5xx', 'http_error'].includes(error.stage ?? '') ? error.stage : 'transport' : 'native_output';
+  const rawDetail = isOfflineInferenceError(error) ? (error as { detail?: unknown }).detail : undefined;
+  const rawLocation = isOfflineInferenceError(error) && error.stage === 'response' ? (error as { location?: unknown }).location : undefined;
+  const location = typeof rawLocation === 'string' && ['wrapper', 'response', 'candidates', 'candidate', 'candidate_content', 'candidate_parts',
+    'part_payload_count', 'part_text', 'part_tool', 'part_tool_name', 'part_tool_id', 'part_tool_payload', 'part_thought', 'part_signature', 'usage', 'metadata'].includes(rawLocation)
+    ? ` offline_response_location=${rawLocation}` : '';
+  const diagnostic = error instanceof NativeOutputError ? error.toolDiagnostic : undefined;
+  const detail = diagnostic ? ` offline_tool_match=${diagnostic.match} offline_tools_declared=${diagnostic.declared} offline_tools_history=${diagnostic.history}`
+    : typeof rawDetail === 'string' && /^[A-Za-z0-9_$.-]{1,64}$/u.test(rawDetail) ? ` offline_detail=${rawDetail}` : '';
   if (code === 'remote' && stage === 'http_429_quota') {
     return new AIError({ reason: new QuotaExceededError({ message: `Antigravity quota exhausted (offline_code=${code} offline_stage=${stage})` }) });
   }
-  return new AIError({ reason: new InvalidProviderOutputError({ message: `Offline model: invalid or unsupported stream (offline_code=${code} offline_stage=${stage})` }) });
+  return new AIError({ reason: new InvalidProviderOutputError({ message: `Offline model: invalid or unsupported stream (offline_code=${code} offline_stage=${stage}${location}${detail})` }) });
 }
 
 function fields(value: object, allowed: readonly string[], stage: InputStage = 'input'): void {
@@ -116,7 +132,24 @@ function toolResponseSchema(value: unknown): object {
   ] };
 }
 
-type Lowered = { input: unknown; names: Map<string, string>; timeout?: InferenceTimeout };
+// The reference CLI caps function names at 64 characters (toolname.Mapper.Sanitize); longer names are not accepted by the service.
+const maxWireNameLength = 64;
+
+type Lowered = { input: unknown; names: Map<string, string>; originals: ReadonlySet<string>; history: ReadonlySet<string>; historyCount: number; timeout?: InferenceTimeout };
+
+function toolNameDiagnostic(name: string, lowered: Lowered): ToolNameDiagnostic {
+  const declared = new Set([...lowered.names.keys(), ...lowered.originals]);
+  const caseMatches = [...declared].filter(value => value.toLowerCase() === name.toLowerCase());
+  const normalize = (value: string) => {
+    const normalized = value.replace(/[^a-zA-Z0-9_]/g, '_');
+    return (/^[a-zA-Z_]/.test(normalized) ? normalized : `_${normalized}`).slice(0, maxWireNameLength);
+  };
+  const normalizedMatches = [...lowered.originals].filter(value => normalize(value) === normalize(name));
+  const match: ToolNameMatch = caseMatches.length ? (caseMatches.length > 1 ? 'ambiguous' : 'case_mismatch')
+    : normalizedMatches.length ? (normalizedMatches.length > 1 ? 'ambiguous' : 'normalized_match')
+      : lowered.history.has(name) ? 'history_only' : 'unmatched';
+  return { match, declared: lowered.names.size, history: lowered.historyCount };
+}
 type NativeRequest = LLMRequest & {
   readonly timeout?: number | false | InferenceTimeout;
   readonly headers?: Readonly<Record<string, string>>;
@@ -160,16 +193,19 @@ function lower(request: NativeRequest, config: OfflineModelConfig): Lowered {
     if (existing) return existing;
     let base = name.replace(/[^a-zA-Z0-9_]/g, '_');
     if (!/^[a-zA-Z_]/.test(base)) base = `_${base}`;
+    base = base.slice(0, maxWireNameLength);
     let mapped = base, suffix = 1;
-    while (names.has(mapped)) mapped = `${base}_${suffix++}`;
+    while (names.has(mapped)) {
+      const tail = `_${suffix++}`;
+      mapped = base.slice(0, maxWireNameLength - tail.length) + tail;
+    }
     forward.set(name, mapped); names.set(mapped, name);
     return mapped;
   };
-  // Freeform (grammar/text) tools such as Codex-style apply_patch have no function-declaration equivalent on
-  // this wire; omit them so the model keeps the regular tools instead of the whole request being rejected.
-  const functionTools = request.tools.filter(tool => Object.getOwnPropertyDescriptor(tool, 'freeform')?.value === undefined);
-  const tools = functionTools.map(tool => {
-    fields(tool, ['type', 'name', 'description', 'inputSchema', 'outputSchema'], 'input_tools');
+  // Freeform (grammar/text) tools have no grammar equivalent on this wire, but they also carry an input schema;
+  // declaring them through it keeps tools such as execute callable when earlier turns used them.
+  const tools = request.tools.map(tool => {
+    fields(tool, ['type', 'name', 'description', 'inputSchema', 'outputSchema', 'freeform'], 'input_tools');
     if ('type' in tool && tool.type !== 'tool') invalid();
     if (!('inputSchema' in tool)) invalid();
     return { name: mapName(tool.name), description: tool.description, parametersJsonSchema: tool.inputSchema,
@@ -274,8 +310,11 @@ function lower(request: NativeRequest, config: OfflineModelConfig): Lowered {
       if (generation[source] !== undefined) generationConfig[target] = generation[source];
     }
   }
+  const history = new Set([...names].filter(([wire]) => !declared.has(wire)).flatMap(([wire, original]) => [wire, original]));
+  const systemParts = parts(request.system, true);
+  if (history.size) systemParts.push({ text: 'Only call tools declared in the current request. Tools mentioned or used in conversation history may no longer be available. Do not call a historical tool unless it is currently declared; use available tools or explain the limitation.' });
   const input = { ...(config.project === undefined ? {} : { project: config.project }), model: config.model, requestId, contents,
-    ...(request.system.length ? { systemInstruction: { parts: parts(request.system, true) } } : {}),
+    ...(systemParts.length ? { systemInstruction: { parts: systemParts } } : {}),
     ...(Object.keys(generationConfig).length ? { generationConfig } : {}),
     ...(tools.length ? { tools } : {}),
   };
@@ -286,7 +325,7 @@ function lower(request: NativeRequest, config: OfflineModelConfig): Lowered {
     }));
     invalid('input_serialization');
   }
-  return { input, names: declared, ...(timeout === undefined ? {} : { timeout }) };
+  return { input, names: declared, originals: new Set(declared.values()), history, historyCount: names.size - declared.size, ...(timeout === undefined ? {} : { timeout }) };
 }
 
 async function* events(lowered: Lowered, config: OfflineModelConfig, signal: AbortSignal): AsyncGenerator<LLMEvent> {
@@ -329,14 +368,14 @@ async function* events(lowered: Lowered, config: OfflineModelConfig, signal: Abo
           const signature = typeof part.thoughtSignature === 'string' ? part.thoughtSignature : undefined;
           const offset = text[kind].length;
           if (config.textSemantics === 'cumulative') {
-            if (sealed[kind] || !incoming.startsWith(text[kind])) throw outputError();
+            if (sealed[kind] || !incoming.startsWith(text[kind])) throw new NativeOutputError('native_output_text_revision');
             // Keep a cumulative signature with its entire snapshot, never a suffix or revision.
-            if (signature !== undefined && offset && (!block || block.kind !== kind || block.offset !== 0)) throw outputError();
+            if (signature !== undefined && offset && (!block || block.kind !== kind || block.offset !== 0)) throw new NativeOutputError('native_output_text_signature');
           }
           const delta = config.textSemantics === 'cumulative' ? incoming.slice(offset) : incoming;
           text[kind] = config.textSemantics === 'cumulative' ? incoming : text[kind] + incoming;
           textBytes += Buffer.byteLength(delta);
-          if (textBytes > 1_048_576) throw outputError();
+          if (textBytes > 1_048_576) throw new NativeOutputError('native_output_text_limit');
           if (block && (block.kind !== kind || (config.textSemantics === 'delta' && signature !== undefined))) {
             const end = endBlock(); if (end) yield end;
           }
@@ -354,21 +393,28 @@ async function* events(lowered: Lowered, config: OfflineModelConfig, signal: Abo
           && Object.keys(part).every(key => key === 'functionCall' || key === 'thoughtSignature')) {
           const end = endBlock(); if (end) yield end;
           const call = part.functionCall;
-          const name = typeof call.name === 'string' ? lowered.names.get(call.name) : undefined;
+          const name = typeof call.name === 'string'
+            ? lowered.names.get(call.name) ?? (lowered.originals.has(call.name) ? call.name : undefined)
+            : undefined;
           const args = call.args === undefined ? {} : call.args;
-          if (!name || !args || typeof args !== 'object' || Array.isArray(args)) throw outputError();
+          if (!name) {
+            const diagnostic = toolNameDiagnostic(typeof call.name === 'string' ? call.name : '', lowered);
+            try { console.warn('Antigravity inference tool name rejected:', JSON.stringify(diagnostic)); } catch {}
+            throw new NativeOutputError('native_output_tool_name', diagnostic);
+          }
+          if (!args || typeof args !== 'object' || Array.isArray(args)) throw new NativeOutputError('native_output_tool_args');
           const fingerprint = canonical([name, args]);
           callBytes += Buffer.byteLength(fingerprint);
-          if (callBytes > 1_048_576 || calls.length >= 256) throw outputError();
-          if (idlessCalls.has(fingerprint) || (call.id === undefined && fingerprints.has(fingerprint))) throw outputError();
+          if (callBytes > 1_048_576 || calls.length >= 256) throw new NativeOutputError('native_output_tool_limit');
+          if (idlessCalls.has(fingerprint) || (call.id === undefined && fingerprints.has(fingerprint))) throw new NativeOutputError('native_output_tool_duplicate');
           if (call.id === undefined) idlessCalls.add(fingerprint);
           fingerprints.add(fingerprint);
           const id = typeof call.id === 'string' ? call.id : randomUUID();
-          if (callIds.has(id)) throw outputError();
+          if (callIds.has(id)) throw new NativeOutputError('native_output_tool_id');
           callIds.add(id); called = true;
           const providerMetadata = typeof part.thoughtSignature === 'string' ? { offlineInference: { thoughtSignature: part.thoughtSignature } } : undefined;
           calls.push({ type: 'tool-call', id, name, input: args, ...(providerMetadata ? { providerMetadata } : {}) });
-        } else throw outputError();
+        } else throw new NativeOutputError('native_output_part');
       }
       if (candidate.finishReason && candidate.finishReason !== 'FINISH_REASON_UNSPECIFIED') reason = candidate.finishReason;
     }
@@ -386,7 +432,8 @@ async function* events(lowered: Lowered, config: OfflineModelConfig, signal: Abo
       });
     }
   }
-  if (!reason || signal.aborted || (called && reason !== 'STOP')) throw outputError();
+  if (reason === 'MALFORMED_FUNCTION_CALL') throw new NativeOutputError('native_output_malformed_function_call');
+  if (!reason || signal.aborted || (called && reason !== 'STOP')) throw new NativeOutputError('native_output_finish');
   const end = endBlock(); if (end) yield end;
   for (const call of calls) yield call;
   const normalized = reason === 'STOP' ? (called ? 'tool-calls' : 'stop') : reason === 'MAX_TOKENS' ? 'length'
