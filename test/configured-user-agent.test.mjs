@@ -28,14 +28,14 @@ async function infer(mode, onFetch = () => {}) {
   } finally { runtime.dispose(); }
 }
 
-test('local OAuth inference uses CLI 1.5.8 without changing quota, catalog or other headers', async () => {
+test('local OAuth inference uses CLI 1.5.20 without changing quota, catalog or other headers', async () => {
   const previous = process.env.OPENCODE_AGY_CLI_VERSION;
   delete process.env.OPENCODE_AGY_CLI_VERSION;
   try {
     const init = await infer('google-agy-oauth');
     const platform = os.platform() === 'win32' ? 'windows' : os.platform();
     const arch = os.arch() === 'x64' ? 'amd64' : os.arch();
-    assert.deepEqual(init.headers, { Authorization: 'Bearer fixture-access', 'Content-Type': 'application/json', Accept: 'text/event-stream', 'User-Agent': `antigravity/cli/1.5.8 ${platform}/${arch}` });
+    assert.deepEqual(init.headers, { Authorization: 'Bearer fixture-access', 'Content-Type': 'application/json', Accept: 'text/event-stream', 'User-Agent': `antigravity/cli/1.5.20 ${platform}/${arch}` });
     const calls = [];
     const fetcher = async (url, request) => {
       calls.push({ url, request });
@@ -69,7 +69,7 @@ test('blank CLI version overrides retain distinct inference and shared defaults'
   try {
     for (const version of ['', '   ']) {
       process.env.OPENCODE_AGY_CLI_VERSION = version;
-      assert.match((await infer('google-agy-oauth')).headers['User-Agent'], /^antigravity\/cli\/1\.5\.8 /);
+      assert.match((await infer('google-agy-oauth')).headers['User-Agent'], /^antigravity\/cli\/1\.5\.20 /);
       assert.match(localCliUserAgent(), /^antigravity\/cli\/1\.4\.11 /);
     }
   } finally { if (previous === undefined) delete process.env.OPENCODE_AGY_CLI_VERSION; else process.env.OPENCODE_AGY_CLI_VERSION = previous; }

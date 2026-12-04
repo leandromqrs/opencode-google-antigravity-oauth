@@ -395,7 +395,7 @@ export function createHTTP(fetcher: Fetch) {
         if (signal.aborted) controller.abort();
         clearTotal = inferenceDeadline(controller, timeout === undefined ? 120_000 : timeout.total);
         clearHeaders = inferenceDeadline(controller, timeout?.headers);
-        const response = await open(url, { method: 'POST', headers: { Authorization: `Bearer ${access}`, 'Content-Type': 'application/json', Accept: 'text/event-stream', ...(localClient ? { 'User-Agent': configuredText(localCliUserAgent('1.5.8')) } : {}) }, body }, controller.signal, 'inference', localClient);
+        const response = await open(url, { method: 'POST', headers: { Authorization: `Bearer ${access}`, 'Content-Type': 'application/json', Accept: 'text/event-stream', ...(localClient ? { 'User-Agent': configuredText(localCliUserAgent('1.5.20')) } : {}) }, body }, controller.signal, 'inference', localClient);
         clearHeaders();
         yield* read(response, controller.signal, 16 * 1_048_576, { controller, chunk: timeout?.chunk });
       } catch (error) { if (isOfflineInferenceError(error)) throw error; rejectConfigured(); }
