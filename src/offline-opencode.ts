@@ -364,6 +364,16 @@ function lower(request: NativeRequest, config: OfflineModelConfig): Lowered {
       }
     }
   }
+  if (modelId.startsWith('gemini-') && history.size) {
+    for (const content of contents) {
+      content.parts = content.parts.map(part => {
+        if (!part) return part;
+        const tool = 'functionCall' in part ? part.functionCall : 'functionResponse' in part ? part.functionResponse : undefined;
+        if (!tool || declared.has(tool.name)) return part;
+        return { text: `[Historical tool, no longer available] ${JSON.stringify(part)}` };
+      });
+    }
+  }
   return { input, names: declared, originals: new Set(declared.values()), history, historyCount: names.size - declared.size, ...(timeout === undefined ? {} : { timeout }) };
 }
 

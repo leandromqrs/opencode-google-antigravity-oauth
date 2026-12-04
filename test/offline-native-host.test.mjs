@@ -48,6 +48,53 @@ test('historical tools that are not currently declared receive an availability w
   assert.equal(declared.input.systemInstruction, undefined);
 });
 
+test('Gemini retains unavailable tool history as text without advertising callable functions', async () => {
+  const model = createOfflineModel({ provider: 'synthetic-provider', model: 'gemini-4-neon', requestId: 'synthetic-request',
+    textSemantics: 'delta', usageSemantics: 'single-report', transport: async function* () {} });
+  const messages = [
+    { role: 'assistant', content: [
+      { type: 'tool-call', id: 'old-id', name: 'codegraph_codegraph_explore', input: { query: 'example' } },
+      { type: 'tool-call', id: 'new-id', name: 'current-tool', input: {} },
+    ] },
+    { role: 'tool', content: [
+      { type: 'tool-result', id: 'old-id', name: 'codegraph_codegraph_explore', result: { type: 'text', value: 'previous output' } },
+      { type: 'tool-result', id: 'new-id', name: 'current-tool', result: { type: 'text', value: 'current output' } },
+    ] },
+    { role: 'user', content: [{ type: 'text', text: 'continue' }] },
+  ];
+  const tools = [{ type: 'tool', name: 'current-tool', description: '', inputSchema: { type: 'object' } }];
+  const result = await Effect.runPromise(model.route.body.from({ model, system: [], messages, tools }));
+  const [calls, responses] = result.input.contents;
+  assert.match(calls.parts[0].text, /codegraph_codegraph_explore/);
+  assert.match(calls.parts[0].text, /example/);
+  assert.equal(calls.parts[0].functionCall, undefined);
+  assert.equal(calls.parts[1].functionCall.name, 'current_tool');
+  assert.match(responses.parts[0].text, /previous output/);
+  assert.equal(responses.parts[0].functionResponse, undefined);
+  assert.equal(responses.parts[1].functionResponse.name, 'current_tool');
+});
+
+test('Gemini preserves declared tools when a historical name collides with their wire name', async () => {
+  const model = createOfflineModel({ provider: 'synthetic-provider', model: 'gemini-4-neon', requestId: 'synthetic-request',
+    textSemantics: 'delta', usageSemantics: 'single-report', transport: async function* () {} });
+  const tools = [{ type: 'tool', name: 'a-b', description: '', inputSchema: { type: 'object' } }];
+  const messages = [
+    { role: 'assistant', content: [
+      { type: 'tool-call', id: 'active', name: 'a-b', input: {} },
+      { type: 'tool-call', id: 'old', name: 'a_b', input: {} },
+    ] },
+    { role: 'tool', content: [
+      { type: 'tool-result', id: 'active', name: 'a-b', result: { type: 'text', value: 'active' } },
+      { type: 'tool-result', id: 'old', name: 'a_b', result: { type: 'text', value: 'old' } },
+    ] },
+  ];
+  const result = await Effect.runPromise(model.route.body.from({ model, system: [], messages, tools }));
+  assert.equal(result.input.contents[0].parts[0].functionCall.name, 'a_b');
+  assert.match(result.input.contents[0].parts[1].text, /a_b_1/);
+  assert.equal(result.input.contents[1].parts[0].functionResponse.name, 'a_b');
+  assert.match(result.input.contents[1].parts[1].text, /a_b_1/);
+});
+
 test('chronological system text updates preserve order and use the native Gemini escaped wrapper', async () => {
   const f = fixture();
   const result = await f.lower({

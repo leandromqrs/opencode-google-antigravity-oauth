@@ -315,11 +315,13 @@ test('identical idless calls are rejected as ambiguous, distinct calls are retai
 });
 
 test('history alone cannot authorize a tool call', async () => {
-  const model = createOfflineModel(config(async function* () { yield frame({ candidates: [{ content: { parts: [{ functionCall: { name: 'old', args: {} } }] }, finishReason: 'STOP' }] }); }));
-  const events = [];
-  await assert.rejects(async () => { for await (const event of ai.stream({ model, messages: [ { role: 'assistant', content: [{ type: 'tool-call', id: 'x', name: 'old', input: {} }] }, { role: 'tool', content: [{ type: 'tool-result', id: 'x', name: 'old', result: { type: 'error', value: 'failed' } }] } ] })) events.push(event); },
-    error => error.message.includes('offline_tool_match=history_only') && error.message.includes('offline_tools_history=1'));
-  assert.equal(events.some(e => e.type === 'tool-call'), false);
+  for (const modelId of ['synthetic-model', 'gemini-4-neon']) {
+    const model = createOfflineModel({ ...config(async function* () { yield frame({ candidates: [{ content: { parts: [{ functionCall: { name: 'old', args: {} } }] }, finishReason: 'STOP' }] }); }), model: modelId });
+    const events = [];
+    await assert.rejects(async () => { for await (const event of ai.stream({ model, messages: [ { role: 'assistant', content: [{ type: 'tool-call', id: 'x', name: 'old', input: {} }] }, { role: 'tool', content: [{ type: 'tool-result', id: 'x', name: 'old', result: { type: 'error', value: 'failed' } }] } ] })) events.push(event); },
+      error => error.message.includes('offline_tool_match=history_only') && error.message.includes('offline_tools_history=1'));
+    assert.equal(events.some(e => e.type === 'tool-call'), false);
+  }
 });
 
 

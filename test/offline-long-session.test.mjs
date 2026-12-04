@@ -66,6 +66,10 @@ test('OpenCode 2.4 tool parts bind: content results and namespace fields', async
     { role: 'user', content: [{ type: 'text', text: 'continue' }] },
   ];
   assert.equal((await ai.generate({ model, messages })).text, 'ok');
+  const historical = body.request.contents.flatMap(c => c.parts).find(p => p.text?.startsWith('[Historical tool, no longer available] ') && p.text.includes('functionResponse'));
+  assert.deepEqual(JSON.parse(historical.text.slice('[Historical tool, no longer available] '.length)).functionResponse.response.result,
+    [{ type: 'text', text: 'hello' }, { type: 'text', text: 'world' }]);
+  assert.equal((await ai.generate({ model, messages, tools: [{ name: 'read', description: '', inputSchema: { type: 'object' } }] })).text, 'ok');
   const parts = body.request.contents.flatMap(c => c.parts);
   const response = parts.find(p => p.functionResponse && p.functionResponse.id === 'c1').functionResponse.response;
   assert.deepEqual(response.result, [{ type: 'text', text: 'hello' }, { type: 'text', text: 'world' }]);
