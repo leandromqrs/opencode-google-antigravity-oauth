@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { AIError, InvalidRequestError, InvalidProviderOutputError, QuotaExceededError, LanguageModel, LLMEvent, Usage, type LLMRequest } from '@opencode/ai';
+import { AIError, AuthenticationError, InvalidRequestError, InvalidProviderOutputError, ProviderInternalError, QuotaExceededError, RateLimitError,
+  TransportError, LanguageModel, LLMEvent, Usage, type LLMRequest } from '@opencode/ai';
 import { Protocol, Route } from '@opencode/ai/route';
 import { Effect, Schema, Stream } from 'effect';
 import type { OfflineTransport } from './offline-inference.js';
@@ -64,10 +65,37 @@ function outputError(error?: unknown): AIError {
   const diagnostic = error instanceof NativeOutputError ? error.toolDiagnostic : undefined;
   const detail = diagnostic ? ` offline_tool_match=${diagnostic.match} offline_tools_declared=${diagnostic.declared} offline_tools_history=${diagnostic.history}`
     : typeof rawDetail === 'string' && /^[A-Za-z0-9_$.-]{1,64}$/u.test(rawDetail) ? ` offline_detail=${rawDetail}` : '';
-  if (code === 'remote' && stage === 'http_429_quota') {
-    return new AIError({ reason: new QuotaExceededError({ message: `Antigravity quota exhausted (offline_code=${code} offline_stage=${stage})` }) });
+  const suffix = `(offline_code=${code} offline_stage=${stage})`;
+  const rawDelay = isOfflineInferenceError(error) ? (error as { retryAfterMs?: unknown }).retryAfterMs : undefined;
+  const retryAfterMs = typeof rawDelay === 'number' && Number.isSafeInteger(rawDelay) && rawDelay >= 0 ? rawDelay : undefined;
+  const delay = retryAfterMs === undefined ? {} : { retryAfterMs };
+  // Standard reasons let OpenCode decide retries: rate limits and server errors retry, quota and auth do not.
+  if (code === 'remote') {
+    if (stage === 'http_429_quota') {
+      const reset = retryAfterMs === undefined ? '' : `; resets in ${formatDelay(retryAfterMs)}`;
+      return new AIError({ reason: new QuotaExceededError({ message: `Antigravity quota exhausted for this account${reset} ${suffix}`, ...delay }) });
+    }
+    if (stage === 'http_429' || stage === 'http_429_rate' || stage === 'http_429_capacity') {
+      const cause = stage === 'http_429_capacity' ? 'model capacity exhausted' : 'rate limited';
+      return new AIError({ reason: new RateLimitError({ message: `Antigravity ${cause} ${suffix}`, ...delay }) });
+    }
+    if (stage === 'http_5xx') return new AIError({ reason: new ProviderInternalError({ message: `Antigravity server error ${suffix}`, ...delay }) });
+    if (stage === 'http_401' || stage === 'http_403') {
+      return new AIError({ reason: new AuthenticationError({ message: `Antigravity rejected the account credentials ${suffix}` }) });
+    }
+    if (stage === 'http_400' || stage === 'http_error') return new AIError({ reason: new InvalidRequestError({ message: `Antigravity rejected the request ${suffix}` }) });
   }
-  return new AIError({ reason: new InvalidProviderOutputError({ message: `Offline model: invalid or unsupported stream (offline_code=${code} offline_stage=${stage}${location}${detail})` }) });
+  if (code === 'transport' && stage === 'transport') {
+    return new AIError({ reason: new TransportError({ message: `Antigravity connection failed ${suffix}`, transport: 'http', operation: 'request' }) });
+  }
+  return new AIError({ reason: new InvalidProviderOutputError({ message: `Offline model: invalid or unsupported stream (offline_code=${code} offline_stage=${stage}${location}${detail})`,
+    ...(code === 'truncated' ? { classification: 'incomplete-stream' as const } : {}) }) });
+}
+function formatDelay(milliseconds: number): string {
+  const minutes = Math.ceil(milliseconds / 60_000);
+  if (minutes < 60) return `${minutes}m`;
+  const hours = Math.floor(minutes / 60);
+  return hours < 24 ? `${hours}h ${minutes % 60}m` : `${Math.floor(hours / 24)}d ${hours % 24}h ${minutes % 60}m`;
 }
 
 function fields(value: object, allowed: readonly string[], stage: InputStage = 'input'): void {

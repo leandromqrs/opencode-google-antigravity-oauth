@@ -2,12 +2,12 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createHTTP } from '../dist/configured-security.js';
 import { createOfflineModel } from '../dist/offline-opencode.js';
-import { make } from '@opencode/ai';
+import { make, isRetryable } from '@opencode/ai';
 
 const endpoint = 'https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse';
 const encoder = new TextEncoder();
-async function inferenceFailure(response, signal = new AbortController().signal) {
-  const http = createHTTP(async () => response);
+async function inferenceFailure(response, signal = new AbortController().signal, fetcher = async () => response) {
+  const http = createHTTP(fetcher);
   const model = createOfflineModel({
     provider: 'synthetic', model: 'synthetic', requestId: 'synthetic',
     textSemantics: 'delta', usageSemantics: 'single-report',
@@ -25,21 +25,66 @@ async function failure(response, signal) {
   return (await inferenceFailure(response, signal)).message;
 }
 
-test('only explicit quota exhaustion becomes a quota error', async () => {
+test('only explicit quota exhaustion becomes a quota error; other 429s are retryable rate limits', async () => {
   for (const [reason, expected] of [
     ['QUOTA_EXHAUSTED', 'QuotaExceeded'],
-    ['MODEL_CAPACITY_EXHAUSTED', 'InvalidProviderOutput'],
-    ['RATE_LIMIT_EXCEEDED', 'InvalidProviderOutput'],
-    ['UNRECOGNIZED', 'InvalidProviderOutput'],
+    ['MODEL_CAPACITY_EXHAUSTED', 'RateLimit'],
+    ['RATE_LIMIT_EXCEEDED', 'RateLimit'],
+    ['UNRECOGNIZED', 'RateLimit'],
   ]) {
     const error = await inferenceFailure(Response.json({ error: { details: [{
       '@type': 'type.googleapis.com/google.rpc.ErrorInfo', reason,
     }] } }, { status: 429 }));
     assert.equal(error.reason?._tag, expected);
+    assert.equal(isRetryable(error), expected === 'RateLimit');
     if (reason === 'QUOTA_EXHAUSTED') assert.match(error.message, /quota exhausted/i);
   }
   const generic = await inferenceFailure(Response.json({ error: { message: 'PRIVATE' } }, { status: 429 }));
-  assert.equal(generic.reason?._tag, 'InvalidProviderOutput');
+  assert.equal(generic.reason?._tag, 'RateLimit');
+});
+
+test('HTTP failures map to the standard OpenCode error reasons', async () => {
+  for (const [status, expected, retryable] of [
+    [400, 'InvalidRequest', false], [401, 'Authentication', false], [403, 'Authentication', false],
+    [404, 'InvalidRequest', false], [500, 'ProviderInternal', true], [503, 'ProviderInternal', true],
+  ]) {
+    const error = await inferenceFailure(Response.json({ error: { message: 'PRIVATE' } }, { status }));
+    assert.equal(error.reason?._tag, expected, `status ${status}`);
+    assert.equal(isRetryable(error), retryable, `status ${status}`);
+  }
+  const transport = await inferenceFailure(undefined, undefined, async () => { throw new TypeError('PRIVATE fetch failed'); });
+  assert.equal(transport.reason?._tag, 'Transport');
+  assert.equal(isRetryable(transport), true);
+});
+
+test('quota and rate limit errors carry the reset delay the service reports', async () => {
+  const quota = details => Response.json({ error: { details } }, { status: 429 });
+  const info = (reason, metadata) => ({ '@type': 'type.googleapis.com/google.rpc.ErrorInfo', reason, ...(metadata ? { metadata } : {}) });
+  const retry = retryDelay => ({ '@type': 'type.googleapis.com/google.rpc.RetryInfo', retryDelay });
+  const cases = [
+    [[info('QUOTA_EXHAUSTED'), retry('3723.5s')], 3_723_500],
+    [[info('QUOTA_EXHAUSTED', { quotaResetDelay: '1h2m3.5s' })], 3_723_500],
+    [[info('QUOTA_EXHAUSTED', { quotaResetDelay: '250ms' })], 250],
+    [[info('RATE_LIMIT_EXCEEDED'), retry('12s')], 12_000],
+  ];
+  for (const [details, expected] of cases) {
+    const error = await inferenceFailure(quota(details));
+    assert.equal(error.reason.retryAfterMs, expected);
+  }
+  const future = new Date(Date.now() + 7_200_000).toISOString();
+  const stamped = await inferenceFailure(quota([info('QUOTA_EXHAUSTED', { quotaResetTimeStamp: future })]));
+  assert.ok(Math.abs(stamped.reason.retryAfterMs - 7_200_000) < 5_000);
+  assert.match(stamped.message, /resets in (1h 59m|2h 0m)/);
+  const weekly = await inferenceFailure(quota([info('QUOTA_EXHAUSTED', { quotaResetDelay: '566700s' })]));
+  assert.match(weekly.message, /resets in 6d 13h 25m \(offline_code=remote offline_stage=http_429_quota\)$/);
+  const header = await inferenceFailure(new Response(JSON.stringify({ error: { details: [info('QUOTA_EXHAUSTED')] } }),
+    { status: 429, headers: { 'Content-Type': 'application/json', 'Retry-After': '90' } }));
+  assert.equal(header.reason.retryAfterMs, 90_000);
+  for (const bad of ['PRIVATE', '-5s', '1e400s']) {
+    const error = await inferenceFailure(quota([info('QUOTA_EXHAUSTED', { quotaResetDelay: bad })]));
+    assert.equal(error.reason.retryAfterMs, undefined);
+    assert.doesNotMatch(error.message, /PRIVATE|resets in/);
+  }
 });
 
 test('inference 429 reports only recognized Google ErrorInfo reasons', async () => {

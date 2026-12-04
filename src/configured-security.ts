@@ -272,12 +272,14 @@ export function createHTTP(fetcher: Fetch) {
         throw new PublicOAuthDiagnostic('token_response', response.url && response.url !== url ? 'destination' : 'redirect', response.status, undefined, localClient);
       }
       if (mode === 'inference' && !response.ok && !response.redirected && !(response.status >= 300 && response.status < 400) && (!response.url || response.url === url)) {
+        const limited = response.status === 429 ? await inference429Stage(response, signal) : undefined;
         const stage = response.status === 400 ? 'http_400' : response.status === 401 ? 'http_401'
-          : response.status === 403 ? 'http_403' : response.status === 429 ? await inference429Stage(response, signal)
+          : response.status === 403 ? 'http_403' : limited ? limited.stage
           : response.status >= 500 && response.status < 600 ? 'http_5xx' : 'http_error';
         void response.body?.cancel().catch(() => {});
         if (localClient && attempt < 3 && ['http_429', 'http_429_rate', 'http_5xx'].includes(stage)) {
-          const delay = retryDelay(response.headers, attempt, stage === 'http_429_rate');
+          const reported = limited?.retryAfterMs;
+          const delay = reported === undefined ? retryDelay(response.headers, attempt, stage === 'http_429_rate') : reported <= 30000 ? reported : undefined;
           if (delay !== undefined) {
             let timer: ReturnType<typeof setTimeout> | undefined;
             try {
@@ -286,7 +288,9 @@ export function createHTTP(fetcher: Fetch) {
             return open(url, init, signal, mode, localClient, attempt + 1);
           }
         }
-        throw new OfflineInferenceError('remote', stage);
+        const retryAfterMs = limited?.retryAfterMs ?? headerDelay(response.headers);
+        // Set on the instance: the error class lives in a module the host may keep from an earlier load.
+        throw Object.assign(new OfflineInferenceError('remote', stage), retryAfterMs === undefined ? {} : { retryAfterMs });
       }
       void response.body?.cancel().catch(() => {});
       rejectConfigured();
@@ -326,9 +330,39 @@ export function createHTTP(fetcher: Fetch) {
       try { reader.releaseLock(); } catch { /* A caller-supplied stream may retain a pending read after cancellation. */ }
     }
   }
-  async function inference429Stage(response: Response, signal: AbortSignal): Promise<'http_429' | 'http_429_capacity' | 'http_429_quota' | 'http_429_rate'> {
+  function headerDelay(headers: Headers): number | undefined {
+    const milliseconds = headers.get('retry-after-ms');
+    if (milliseconds !== null && /^\d+(?:\.\d+)?$/u.test(milliseconds)) return boundedDelay(Number(milliseconds));
+    const secondsOrDate = headers.get('retry-after');
+    if (secondsOrDate === null) return undefined;
+    return boundedDelay(/^\d+(?:\.\d+)?$/u.test(secondsOrDate) ? Number(secondsOrDate) * 1000 : Date.parse(secondsOrDate) - Date.now());
+  }
+  function boundedDelay(milliseconds: number): number | undefined {
+    return Number.isFinite(milliseconds) && milliseconds >= 0 && milliseconds <= 2_147_483_647 ? Math.round(milliseconds) : undefined;
+  }
+  // google.protobuf.Duration JSON ("3723.5s") and Go durations ("1h2m3.5s", "250ms"), as Code Assist reports them.
+  function durationDelay(value: unknown): number | undefined {
+    if (typeof value !== 'string' || value.length > 64) return undefined;
+    const match = /^(?:(\d+(?:\.\d+)?)h)?(?:(\d+(?:\.\d+)?)m(?!s))?(?:(\d+(?:\.\d+)?)s)?(?:(\d+(?:\.\d+)?)ms)?$/u.exec(value);
+    if (!match || !match.slice(1).some(part => part !== undefined)) return undefined;
+    const [hours, minutes, seconds, millis] = match.slice(1).map(part => part === undefined ? 0 : Number(part));
+    return boundedDelay(((hours! * 60 + minutes!) * 60 + seconds!) * 1000 + millis!);
+  }
+  function resetDelay(details: unknown[], info: Record<string, unknown> | undefined): number | undefined {
+    const retry = details.find((value): value is Record<string, unknown> => !!value && typeof value === 'object'
+      && (value as Record<string, unknown>)['@type'] === 'type.googleapis.com/google.rpc.RetryInfo');
+    const fromRetry = durationDelay(retry?.retryDelay);
+    if (fromRetry !== undefined) return fromRetry;
+    const metadata = info?.metadata && typeof info.metadata === 'object' ? info.metadata as Record<string, unknown> : undefined;
+    const fromDelay = durationDelay(metadata?.quotaResetDelay);
+    if (fromDelay !== undefined) return fromDelay;
+    const stamp = metadata?.quotaResetTimeStamp;
+    return typeof stamp === 'string' && stamp.length <= 64 ? boundedDelay(Date.parse(stamp) - Date.now()) : undefined;
+  }
+  async function inference429Stage(response: Response, signal: AbortSignal): Promise<{ stage: 'http_429' | 'http_429_capacity' | 'http_429_quota' | 'http_429_rate'; retryAfterMs?: number }> {
+    const generic = { stage: 'http_429' as const };
     const mime = response.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase();
-    if (mime !== 'application/json' && mime !== 'text/event-stream') return 'http_429';
+    if (mime !== 'application/json' && mime !== 'text/event-stream') return generic;
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 1000);
     try {
@@ -339,24 +373,24 @@ export function createHTTP(fetcher: Fetch) {
         const events = text.split(/\r?\n\r?\n/u).map(event => event.split(/\r?\n/u)
           .filter(line => line === 'data' || line.startsWith('data:'))).filter(lines => lines.length)
           .map(lines => lines.map(line => line.slice(5).replace(/^ /u, '')).join('\n'));
-        if (events.length !== 1) return 'http_429';
+        if (events.length !== 1) return generic;
         text = events[0]!;
       }
       const parsed: unknown = JSON.parse(text);
       const body: unknown = Array.isArray(parsed) ? parsed.length === 1 ? parsed[0] : undefined : parsed;
-      if (!body || typeof body !== 'object' || !('error' in body)) return 'http_429';
+      if (!body || typeof body !== 'object' || !('error' in body)) return generic;
       const error = body.error;
-      if (!error || typeof error !== 'object' || !('details' in error) || !Array.isArray(error.details)) return 'http_429';
-      const details = error.details.filter((value: unknown) => value && typeof value === 'object'
-        && '@type' in value && value['@type'] === 'type.googleapis.com/google.rpc.ErrorInfo');
-      if (details.length !== 1) return 'http_429';
-      switch (details[0].reason) {
-        case 'MODEL_CAPACITY_EXHAUSTED': return 'http_429_capacity';
-        case 'QUOTA_EXHAUSTED': return 'http_429_quota';
-        case 'RATE_LIMIT_EXCEEDED': return 'http_429_rate';
-        default: return 'http_429';
-      }
-    } catch { return 'http_429'; }
+      if (!error || typeof error !== 'object' || !('details' in error) || !Array.isArray(error.details)) return generic;
+      const all: unknown[] = error.details;
+      const details = all.filter((value): value is Record<string, unknown> => !!value && typeof value === 'object'
+        && (value as Record<string, unknown>)['@type'] === 'type.googleapis.com/google.rpc.ErrorInfo');
+      const info = details.length === 1 ? details[0] : undefined;
+      const retryAfterMs = resetDelay(all, info);
+      const stage = info?.reason === 'MODEL_CAPACITY_EXHAUSTED' ? 'http_429_capacity' as const
+        : info?.reason === 'QUOTA_EXHAUSTED' ? 'http_429_quota' as const
+          : info?.reason === 'RATE_LIMIT_EXCEEDED' ? 'http_429_rate' as const : 'http_429' as const;
+      return { stage, ...(retryAfterMs === undefined ? {} : { retryAfterMs }) };
+    } catch { return generic; }
     finally { clearTimeout(timer); controller.abort(); }
   }
   return {
