@@ -131,6 +131,20 @@ test('finish is a local explicit policy and usage-only trailers remain separate 
   assert.throws(() => late.push(frame(wire([{ text: 'secret' }]))));
 });
 
+test('metadata-only trailers are accepted without inventing candidates or usage', () => {
+  const trailer = { response: {}, metadata: { safetySignals: {} }, traceId: 'trace' };
+  assert.deepEqual(convertInferenceResponse(trailer), { candidates: [] });
+  const d = createInferenceDecoder();
+  d.push(frame(wire([{ text: 'OK' }], { finishReason: 'STOP' })));
+  assert.deepEqual(d.push(frame(trailer)), [{ candidates: [] }]);
+  assert.deepEqual(d.finish(), []);
+  const early = createInferenceDecoder(); early.push(frame(trailer));
+  assert.throws(() => early.finish(), code('truncated'));
+  for (const value of [{ response: {} }, { response: {}, metadata: null }, { response: { modelVersion: 'x' }, metadata: {} }]) {
+    assert.throws(() => convertInferenceResponse(value), code('invalid'));
+  }
+});
+
 test('offline iterator closes on consumer break, rejects sanitized transport failures and missing transport', async () => {
   let closed = false;
   async function* transport() { try { yield frame(wire([{ text: 'x' }])); } finally { closed = true; } }

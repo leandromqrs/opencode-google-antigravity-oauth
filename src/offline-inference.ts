@@ -1,5 +1,5 @@
 import { inferenceDeadline, inferenceTimeout, type InferenceTimeout } from './inference-timeout.js';
-import { OfflineInferenceError, isOfflineInferenceError, type OfflineErrorCode } from './offline-error.js';
+import { OfflineInferenceError, isOfflineInferenceError, type OfflineErrorCode, type OfflineErrorStage } from './offline-error.js';
 
 export { OfflineInferenceError };
 export type JsonValue = null | boolean | number | string | JsonValue[] | JsonObject;
@@ -13,10 +13,29 @@ export type OfflineTransport = (body: string, signal: AbortSignal, options?: { r
 const MAX_BYTES = 1_048_576;
 export const REQUEST_MAX_BYTES = 8 * 1_048_576;
 const finishReasons = ['FINISH_REASON_UNSPECIFIED', 'STOP', 'MAX_TOKENS', 'SAFETY', 'RECITATION', 'OTHER', 'BLOCKLIST', 'PROHIBITED_CONTENT', 'SPII', 'MALFORMED_FUNCTION_CALL', 'MODEL_ARMOR', 'IMAGE_SAFETY', 'IMAGE_PROHIBITED_CONTENT', 'IMAGE_RECITATION', 'IMAGE_OTHER', 'UNEXPECTED_TOOL_CALL', 'NO_IMAGE', 'MALFORMED_RESPONSE', 'CONTINUATION', 'TOO_MANY_TOOL_CALLS'];
+// Candidate fields from the service schema that carry no content; continuationToken is excluded because it marks a partial answer.
+const candidateMetadataFields = ['score', 'avgLogprobs', 'logprobsResult', 'safetyRatings', 'citationMetadata', 'groundingMetadata', 'urlContextMetadata'];
 const thinkingLevels = ['THINKING_LEVEL_UNSPECIFIED', 'LOW', 'MEDIUM', 'HIGH', 'MINIMAL', 'EXTRA_HIGH', 'MAX', 'XHIGH'];
 const usageFields = ['promptTokenCount', 'candidatesTokenCount', 'totalTokenCount', 'toolUsePromptTokenCount', 'thoughtsTokenCount', 'cachedContentTokenCount'];
 
-function fail(code: OfflineErrorCode = 'invalid'): never { throw new OfflineInferenceError(code); }
+// The base error module is cached by the host across reloads, so the diagnostic detail lives in this subclass.
+class DetailedInferenceError extends OfflineInferenceError {
+  constructor(code: OfflineErrorCode, stage?: OfflineErrorStage, readonly detail?: string, readonly location?: string) { super(code, stage); }
+}
+function responseLocation<T>(location: string, run: () => T): T {
+  try { return run(); }
+  catch (error) {
+    if (error instanceof DetailedInferenceError && error.location) throw error;
+    throw new DetailedInferenceError(isOfflineInferenceError(error) ? error.code : 'invalid', undefined, detailOf(error), location);
+  }
+}
+function detailOf(error: unknown): string | undefined {
+  const detail = (error as { detail?: unknown } | null)?.detail;
+  return typeof detail === 'string' && detail.length ? detail.slice(0, 64).replace(/[^A-Za-z0-9_$.-]/gu, '_') : undefined;
+}
+function fail(code: OfflineErrorCode = 'invalid', detail?: unknown): never {
+  throw new DetailedInferenceError(code, undefined, detailOf({ detail }));
+}
 
 function object(value: unknown): Record<string, unknown> {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) fail();
@@ -28,7 +47,8 @@ function object(value: unknown): Record<string, unknown> {
 }
 
 function keys(value: Record<string, unknown>, allowed: string[]): void {
-  if (Object.keys(value).some(key => !allowed.includes(key))) fail('unsupported');
+  const unknown = Object.keys(value).find(key => !allowed.includes(key));
+  if (unknown !== undefined) fail('unsupported', unknown);
 }
 
 function text(value: unknown, empty = false, limit = MAX_BYTES): string {
@@ -81,26 +101,29 @@ function parts(value: unknown, limit = MAX_BYTES): JsonObject[] {
     const part = object(entry);
     keys(part, ['text', 'functionCall', 'functionResponse', 'thought', 'thoughtSignature']);
     const data = ['text', 'functionCall', 'functionResponse'].filter(key => Object.hasOwn(part, key));
-    if (data.length !== 1) fail();
+    if (data.length !== 1) responseLocation('part_payload_count', () => fail());
     const result: JsonObject = {};
-    if (Object.hasOwn(part, 'text')) result.text = text(part.text, true, limit);
+    if (Object.hasOwn(part, 'text')) result.text = responseLocation('part_text', () => text(part.text, true, limit));
     for (const kind of ['functionCall', 'functionResponse']) {
       if (!Object.hasOwn(part, kind)) continue;
-      const tool = object(part[kind]);
+      const tool = responseLocation('part_tool', () => object(part[kind]));
       const payload = kind === 'functionCall' ? 'args' : 'response';
       keys(tool, ['id', 'name', payload]);
-      const converted: JsonObject = { name: identifier(tool.name) };
-      if (Object.hasOwn(tool, 'id')) converted.id = identifier(tool.id);
-      if (Object.hasOwn(tool, payload)) converted[payload] = json(object(tool[payload]), limit);
+      const converted: JsonObject = { name: responseLocation('part_tool_name', () => identifier(tool.name)) };
+      if (Object.hasOwn(tool, 'id')) converted.id = responseLocation('part_tool_id', () => identifier(tool.id));
+      if (Object.hasOwn(tool, payload)) converted[payload] = responseLocation('part_tool_payload', () => json(object(tool[payload]), limit));
       result[kind] = converted;
     }
     if (Object.hasOwn(part, 'thought')) {
-      if (typeof part.thought !== 'boolean') fail();
-      result.thought = part.thought;
+      if (typeof part.thought !== 'boolean') responseLocation('part_thought', () => fail());
+      result.thought = part.thought as boolean;
     }
     if (Object.hasOwn(part, 'thoughtSignature')) {
-      const signature = text(part.thoughtSignature, true);
-      if (!/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/u.test(signature)) fail();
+      const signature = responseLocation('part_signature', () => {
+        const value = text(part.thoughtSignature, true);
+        if (!/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/u.test(value)) fail();
+        return value;
+      });
       result.thoughtSignature = signature;
     }
     return result;
@@ -175,40 +198,45 @@ export function buildInferenceRequest(value: unknown, options: { localIdentity?:
 }
 
 export function convertInferenceResponse(value: unknown): InferenceChunk {
-  const wrapper = object(json(value));
+  const wrapper = responseLocation('wrapper', () => object(json(value)));
   if (Object.hasOwn(wrapper, 'error')) fail('remote');
   keys(wrapper, ['response', 'traceId', 'consumedCredits', 'remainingCredits', 'metadata']);
-  const response = object(wrapper.response);
+  const response = responseLocation('response', () => object(wrapper.response));
   keys(response, ['candidates', 'usageMetadata', 'promptFeedback', 'modelVersion', 'responseId', 'createTime']);
   if (Object.hasOwn(response, 'promptFeedback')) {
     const feedback = object(response.promptFeedback);
     if (Object.hasOwn(feedback, 'blockReason') && ![0, 'BLOCKED_REASON_UNSPECIFIED'].includes(feedback.blockReason as string | number)) fail('remote');
   }
-  const candidates = Object.hasOwn(response, 'candidates') ? list(response.candidates, 1).map(v => {
-    const candidate = object(v); keys(candidate, ['index', 'content', 'finishReason']);
+  const candidates = Object.hasOwn(response, 'candidates') ? responseLocation('candidates', () => list(response.candidates, 1).map(v => responseLocation('candidate', () => {
+    const candidate = object(v); keys(candidate, ['index', 'content', 'finishReason', 'finishMessage', ...candidateMetadataFields]);
+    if (Object.hasOwn(candidate, 'finishMessage')) text(candidate.finishMessage, true);
     const index = Object.hasOwn(candidate, 'index') ? int32(candidate.index) : 0;
-    if (index !== 0) fail('unsupported');
+    if (index !== 0) fail('unsupported', 'candidate_index');
     const converted: InferenceChunk['candidates'][number] = { index, parts: [] };
     if (Object.hasOwn(candidate, 'content')) {
-      const c = object(candidate.content); keys(c, ['role', 'parts']);
-      if (Object.hasOwn(c, 'role') && c.role !== 'model') fail('unsupported');
-      if (Object.hasOwn(c, 'parts')) converted.parts = parts(c.parts);
+      const c = responseLocation('candidate_content', () => { const entry = object(candidate.content); keys(entry, ['role', 'parts']); return entry; });
+      if (Object.hasOwn(c, 'role') && c.role !== 'model') fail('unsupported', 'content_role');
+      if (Object.hasOwn(c, 'parts')) converted.parts = responseLocation('candidate_parts', () => parts(c.parts));
     }
     if (Object.hasOwn(candidate, 'finishReason')) {
       const reason = candidate.finishReason;
       const normalized = typeof reason === 'number' ? finishReasons[int32(reason)] : reason;
-      if (typeof normalized !== 'string' || !finishReasons.includes(normalized)) fail('unsupported');
+      if (typeof normalized !== 'string' || !finishReasons.includes(normalized)) fail('unsupported', typeof reason === 'number' ? `finish_code_${reason}` : typeof normalized === 'string' ? normalized : `finish_type_${typeof reason}`);
       converted.finishReason = normalized;
     }
     return converted;
-  }) : [];
+  }))) : [];
   const result: InferenceChunk = { candidates };
   if (Object.hasOwn(response, 'usageMetadata')) {
-    const usage = object(response.usageMetadata); keys(usage, usageFields);
-    result.usage = {};
-    for (const [key, v] of Object.entries(usage)) { const n = int32(v); if (n < 0) fail(); result.usage[key] = n; }
+    responseLocation('usage', () => {
+      const usage = object(response.usageMetadata); keys(usage, usageFields);
+      result.usage = {};
+      for (const [key, v] of Object.entries(usage)) { const n = int32(v); if (n < 0) fail(); result.usage[key] = n; }
+    });
   }
-  if (!candidates.length && !result.usage) fail();
+  // The service ends some streams with an empty response whose envelope carries only metadata such as safety signals.
+  const metadataOnly = !Object.keys(response).length && Object.hasOwn(wrapper, 'metadata') && responseLocation('metadata', () => object(wrapper.metadata));
+  if (!candidates.length && !result.usage && !metadataOnly) fail();
   return result;
 }
 
@@ -236,7 +264,12 @@ export function createInferenceDecoder(): { push(bytes: Uint8Array): InferenceCh
     let raw: unknown; try { raw = JSON.parse(data); } catch { fail(); }
     let chunk: InferenceChunk;
     try { chunk = convertInferenceResponse(raw); }
-    catch (error) { throw new OfflineInferenceError(isOfflineInferenceError(error) ? error.code : 'invalid', 'response'); }
+    catch (error) {
+      const code = isOfflineInferenceError(error) ? error.code : 'invalid';
+      const location = error instanceof DetailedInferenceError ? error.location ?? 'response' : 'response';
+      try { console.warn('Antigravity inference response rejected:', JSON.stringify({ stage: 'response', code, location })); } catch {}
+      throw new DetailedInferenceError(code, 'response', detailOf(error), location);
+    }
     if (terminal && chunk.candidates.length) fail('unsupported');
     if (chunk.candidates.some(candidate => candidate.finishReason && candidate.finishReason !== 'FINISH_REASON_UNSPECIFIED')) terminal = true;
     return chunk;
@@ -245,7 +278,8 @@ export function createInferenceDecoder(): { push(bytes: Uint8Array): InferenceCh
     if (closed) fail('closed');
     try { return run(); } catch (error) {
       closed = true; pending = 0; buffer.fill(0);
-      throw isOfflineInferenceError(error) ? new OfflineInferenceError(error.code, error.stage ?? 'framing') : new OfflineInferenceError('invalid', 'framing');
+      throw isOfflineInferenceError(error) ? new DetailedInferenceError(error.code, error.stage ?? 'framing', detailOf(error),
+        error instanceof DetailedInferenceError ? error.location : undefined) : new OfflineInferenceError('invalid', 'framing');
     }
   }
   return {
