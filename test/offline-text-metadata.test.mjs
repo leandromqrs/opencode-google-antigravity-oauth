@@ -97,6 +97,38 @@ test('Claude wire models replay unsigned reasoning as readable text, never an un
   ] }]);
 });
 
+test('Claude history omits empty signed thinking while preserving signatures and tool history', async () => {
+  let body;
+  const model = createOfflineModel({ ...config(async function* (request) {
+    body = JSON.parse(request); yield frame(response([{ text: 'ok' }], 'STOP'));
+  }), model: 'claude-sonnet-5-5' });
+  await ai.generate({ model, messages: [
+    { role: 'user', content: [{ type: 'text', text: 'question' }] },
+    { role: 'assistant', content: [
+      { type: 'reasoning', text: '', providerMetadata: metadata('YWJj') },
+      { type: 'reasoning', text: 'thought', providerMetadata: metadata('ZGVm') },
+      { type: 'text', text: '', providerMetadata: metadata('Z2hp') },
+      { type: 'tool-call', id: 'call-1', name: 'probe', input: {}, providerMetadata: metadata('amts') },
+    ] },
+    { role: 'tool', content: [{ type: 'tool-result', id: 'call-1', name: 'probe', result: { type: 'text', value: 'result' } }] },
+    { role: 'assistant', content: [{ type: 'reasoning', text: '', providerMetadata: metadata('YWJj') }] },
+    { role: 'user', content: [{ type: 'text', text: 'continue' }] },
+  ] });
+  assert.deepEqual(body.request.contents, [
+    { role: 'user', parts: [{ text: 'question' }] },
+    { role: 'model', parts: [
+      { text: 'thought', thought: true, thoughtSignature: 'ZGVm' },
+      { text: '', thoughtSignature: 'Z2hp' },
+      { functionCall: { id: 'call-1', name: 'probe', args: {} }, thoughtSignature: 'amts' },
+    ] },
+    { role: 'user', parts: [{ functionResponse: { id: 'call-1', name: 'probe', response: { result: 'result' } } }] },
+    { role: 'user', parts: [{ text: 'continue' }] },
+  ]);
+  await assert.rejects(ai.generate({ model, messages: [
+    { role: 'assistant', content: [{ type: 'reasoning', text: '', providerMetadata: metadata('invalid!') }] },
+  ] }));
+});
+
 test('cumulative snapshots track reasoning and visible text independently across transitions', async () => {
   const frames = [response([{ text: 'r', thought: true }]), response([{ text: 'rr', thought: true }]),
     response([{ text: 'a', thought: false }]), response([{ text: 'aa' }]),

@@ -353,6 +353,17 @@ function lower(request: NativeRequest, config: OfflineModelConfig): Lowered {
     }));
     invalid('input_serialization');
   }
+  if (claudeWire) {
+    for (let i = contents.length - 1; i >= 0; i--) {
+      const content = contents[i];
+      if (!content) continue;
+      const filtered = content.parts.filter(part => !(part && 'thought' in part && part.thought === true && 'text' in part && part.text === ''));
+      if (filtered.length !== content.parts.length) {
+        if (filtered.length) content.parts = filtered;
+        else contents.splice(i, 1);
+      }
+    }
+  }
   return { input, names: declared, originals: new Set(declared.values()), history, historyCount: names.size - declared.size, ...(timeout === undefined ? {} : { timeout }) };
 }
 
