@@ -201,7 +201,8 @@ export function convertInferenceResponse(value: unknown): InferenceChunk {
   const wrapper = responseLocation('wrapper', () => object(json(value)));
   if (Object.hasOwn(wrapper, 'error')) fail('remote');
   keys(wrapper, ['response', 'traceId', 'consumedCredits', 'remainingCredits', 'metadata']);
-  const response = responseLocation('response', () => {
+  // Protobuf JSON omits an empty response message, so trailers may carry only trace, credit or metadata fields.
+  const response = !Object.hasOwn(wrapper, 'response') ? {} : responseLocation('response', () => {
     const value = wrapper.response;
     if (value === null || typeof value !== 'object' || Array.isArray(value)) {
       fail('invalid', `response_${value === null ? 'null' : Array.isArray(value) ? 'array' : typeof value}`);
@@ -240,21 +241,8 @@ export function convertInferenceResponse(value: unknown): InferenceChunk {
       for (const [key, v] of Object.entries(usage)) { const n = int32(v); if (n < 0) fail(); result.usage[key] = n; }
     });
   }
-  // The service ends some streams with an empty response whose envelope carries only metadata such as safety signals.
-  const metadataOnly = !Object.keys(response).length && Object.hasOwn(wrapper, 'metadata') && responseLocation('metadata', () => object(wrapper.metadata));
-  if (!candidates.length && !result.usage && !metadataOnly) {
-    const fields = [
-      'empty',
-      Object.hasOwn(response, 'candidates') ? 'candidates' : 'no_candidates',
-      'no_usage',
-      ...(Object.hasOwn(response, 'modelVersion') ? ['model'] : []),
-      ...(Object.hasOwn(response, 'responseId') ? ['id'] : []),
-      ...(Object.hasOwn(response, 'createTime') ? ['time'] : []),
-      ...(Object.hasOwn(response, 'promptFeedback') ? ['feedback'] : []),
-      ...(Object.hasOwn(wrapper, 'metadata') ? ['metadata'] : []),
-    ];
-    fail('invalid', fields.join('_'));
-  }
+  // Empty frames carry no content; the stream still has to end with a finish reason to be accepted.
+  if (Object.hasOwn(wrapper, 'metadata')) responseLocation('metadata', () => object(wrapper.metadata));
   return result;
 }
 

@@ -67,7 +67,7 @@ test('rejects unsupported input, conflicting oneofs, malformed arguments and inv
 });
 
 test('rejects malformed/unsupported responses and sanitizes remote errors', () => {
-  for (const value of [null, {}, { response: { candidates: 'secret' } }, wire([{ text: 'secret', functionCall: { name: 'x' } }]),
+  for (const value of [null, { response: { candidates: 'secret' } }, wire([{ text: 'secret', functionCall: { name: 'x' } }]),
     wire([{ inlineData: { data: 'secret' } }]), wire([{ functionCall: { name: 'x', partialArgs: [] } }]),
     wire([{ text: 'secret' }], { finishReason: 'NEW_REASON' }), wire([{ text: 'secret' }], { index: 1 }),
     { response: { usageMetadata: { totalTokenCount: -1 } } }]) assert.throws(() => convertInferenceResponse(value));
@@ -140,19 +140,27 @@ test('metadata-only trailers are accepted without inventing candidates or usage'
   assert.deepEqual(d.finish(), []);
   const early = createInferenceDecoder(); early.push(frame(trailer));
   assert.throws(() => early.finish(), code('truncated'));
-  for (const value of [{ response: {} }, { response: {}, metadata: null }, { response: { modelVersion: 'x' }, metadata: {} }]) {
-    assert.throws(() => convertInferenceResponse(value), code('invalid'));
-  }
+  assert.throws(() => convertInferenceResponse({ response: {}, metadata: null }), code('invalid'));
 });
 
-test('empty response diagnostics identify structure without exposing values', () => {
+test('empty protobuf responses are content-free frames that still require a finish reason', () => {
+  for (const value of [{}, { traceId: 'trace' }, { consumedCredits: [], remainingCredits: [] }, { response: {} },
+    { response: { candidates: [] } }, { response: { modelVersion: 'x', responseId: 'y' }, metadata: {} }]) {
+    assert.deepEqual(convertInferenceResponse(value), { candidates: [] });
+  }
+  const d = createInferenceDecoder();
+  d.push(frame(wire([{ text: 'OK' }], { finishReason: 'STOP' })));
+  assert.deepEqual(d.push(frame({ traceId: 'trace' })), [{ candidates: [] }]);
+  assert.deepEqual(d.finish(), []);
+  const early = createInferenceDecoder(); early.push(frame({ traceId: 'trace' }));
+  assert.throws(() => early.finish(), code('truncated'));
+});
+
+test('non-object response diagnostics identify structure without exposing values', () => {
   for (const [response, detail] of [
     [null, 'response_null'],
     ['PRIVATE', 'response_string'],
     [[], 'response_array'],
-    [{}, 'empty_no_candidates_no_usage'],
-    [{ candidates: [] }, 'empty_candidates_no_usage'],
-    [{ modelVersion: 'PRIVATE', responseId: 'PRIVATE' }, 'empty_no_candidates_no_usage_model_id'],
   ]) {
     const d = createInferenceDecoder();
     assert.throws(() => d.push(frame({ response })), error =>

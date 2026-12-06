@@ -77,6 +77,28 @@ test('OpenCode 2.4.5 maps inference failures to typed, sanitized errors', async 
   }
 });
 
+test('OpenCode 2.4.5 names unexpected adapter failures without exposing their messages', async () => {
+  const model = createHostOfflineModel({
+    provider: 'synthetic', model: 'model', requestId: () => { throw new TypeError('PRIVATE'); },
+    textSemantics: 'delta', usageSemantics: 'single-report',
+    transport: async function* () {},
+  });
+  await assert.rejects(ai.generate({ model, prompt: 'synthetic' }), error =>
+    error.message.includes('offline_stage=native_output') && error.message.includes('offline_detail=TypeError') && !error.message.includes('PRIVATE'));
+});
+
+test('OpenCode 2.4.5 accepts protobuf trailers that omit an empty response', async () => {
+  const model = createHostOfflineModel({
+    provider: 'synthetic', model: 'model', requestId: 'request',
+    textSemantics: 'delta', usageSemantics: 'cumulative-snapshot',
+    transport: async function* () {
+      yield new TextEncoder().encode(`data: ${JSON.stringify({ response: { candidates: [{ content: { parts: [{ text: 'OK' }] }, finishReason: 'STOP' }] } })}\n\n`);
+      yield new TextEncoder().encode(`data: ${JSON.stringify({ traceId: 'trace', metadata: {} })}\n\n`);
+    },
+  });
+  assert.equal(await ai.text({ model, prompt: 'synthetic' }), 'OK');
+});
+
 test('OpenCode 2.4.5 closes transport when a stream consumer stops', async () => {
   let closed = false, signal;
   const model = createHostOfflineModel({

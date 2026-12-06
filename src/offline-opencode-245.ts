@@ -59,7 +59,8 @@ class NativeOutputError extends Error {
 function outputError(error?: unknown): AIError {
   const code = isOfflineInferenceError(error) && ['invalid', 'unsupported', 'remote', 'limit', 'truncated', 'closed', 'cancelled', 'transport'].includes(error.code) ? error.code : 'unsupported';
   const stage = error instanceof NativeOutputError ? error.stage : isOfflineInferenceError(error) ? ['framing', 'response', 'native_usage', 'http_400', 'http_401', 'http_403', 'http_429', 'http_429_capacity', 'http_429_quota', 'http_429_rate', 'http_5xx', 'http_error'].includes(error.stage ?? '') ? error.stage : 'transport' : 'native_output';
-  const rawDetail = isOfflineInferenceError(error) ? (error as { detail?: unknown }).detail : undefined;
+  const rawDetail = isOfflineInferenceError(error) ? (error as { detail?: unknown }).detail
+    : stage === 'native_output' && error instanceof Error ? error.constructor.name : undefined;
   const rawLocation = isOfflineInferenceError(error) && error.stage === 'response' ? (error as { location?: unknown }).location : undefined;
   const location = typeof rawLocation === 'string' && ['wrapper', 'response', 'candidates', 'candidate', 'candidate_content', 'candidate_parts',
     'part_payload_count', 'part_text', 'part_tool', 'part_tool_name', 'part_tool_id', 'part_tool_payload', 'part_thought', 'part_signature', 'usage', 'metadata'].includes(rawLocation)
