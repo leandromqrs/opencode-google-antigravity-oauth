@@ -201,7 +201,13 @@ export function convertInferenceResponse(value: unknown): InferenceChunk {
   const wrapper = responseLocation('wrapper', () => object(json(value)));
   if (Object.hasOwn(wrapper, 'error')) fail('remote');
   keys(wrapper, ['response', 'traceId', 'consumedCredits', 'remainingCredits', 'metadata']);
-  const response = responseLocation('response', () => object(wrapper.response));
+  const response = responseLocation('response', () => {
+    const value = wrapper.response;
+    if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+      fail('invalid', `response_${value === null ? 'null' : Array.isArray(value) ? 'array' : typeof value}`);
+    }
+    return object(value);
+  });
   keys(response, ['candidates', 'usageMetadata', 'promptFeedback', 'modelVersion', 'responseId', 'createTime']);
   if (Object.hasOwn(response, 'promptFeedback')) {
     const feedback = object(response.promptFeedback);
@@ -236,7 +242,19 @@ export function convertInferenceResponse(value: unknown): InferenceChunk {
   }
   // The service ends some streams with an empty response whose envelope carries only metadata such as safety signals.
   const metadataOnly = !Object.keys(response).length && Object.hasOwn(wrapper, 'metadata') && responseLocation('metadata', () => object(wrapper.metadata));
-  if (!candidates.length && !result.usage && !metadataOnly) fail();
+  if (!candidates.length && !result.usage && !metadataOnly) {
+    const fields = [
+      'empty',
+      Object.hasOwn(response, 'candidates') ? 'candidates' : 'no_candidates',
+      'no_usage',
+      ...(Object.hasOwn(response, 'modelVersion') ? ['model'] : []),
+      ...(Object.hasOwn(response, 'responseId') ? ['id'] : []),
+      ...(Object.hasOwn(response, 'createTime') ? ['time'] : []),
+      ...(Object.hasOwn(response, 'promptFeedback') ? ['feedback'] : []),
+      ...(Object.hasOwn(wrapper, 'metadata') ? ['metadata'] : []),
+    ];
+    fail('invalid', fields.join('_'));
+  }
   return result;
 }
 

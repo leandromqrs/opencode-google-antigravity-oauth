@@ -145,6 +145,21 @@ test('metadata-only trailers are accepted without inventing candidates or usage'
   }
 });
 
+test('empty response diagnostics identify structure without exposing values', () => {
+  for (const [response, detail] of [
+    [null, 'response_null'],
+    ['PRIVATE', 'response_string'],
+    [[], 'response_array'],
+    [{}, 'empty_no_candidates_no_usage'],
+    [{ candidates: [] }, 'empty_candidates_no_usage'],
+    [{ modelVersion: 'PRIVATE', responseId: 'PRIVATE' }, 'empty_no_candidates_no_usage_model_id'],
+  ]) {
+    const d = createInferenceDecoder();
+    assert.throws(() => d.push(frame({ response })), error =>
+      error.code === 'invalid' && error.detail === detail && !JSON.stringify(error).includes('PRIVATE'));
+  }
+});
+
 test('offline iterator closes on consumer break, rejects sanitized transport failures and missing transport', async () => {
   let closed = false;
   async function* transport() { try { yield frame(wire([{ text: 'x' }])); } finally { closed = true; } }
