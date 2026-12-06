@@ -31,9 +31,9 @@
     "inspect": "node dist/cli.js"
   },
   "devDependencies": {
+    "@types/json-schema": "7.0.15",
     "@types/node": "^22.19.3",
-    "typescript": "~5.9.3",
-    "@types/json-schema": "7.0.15"
+    "typescript": "~5.9.3"
   },
   "overrides": {
     "gcp-metadata@8.1.4": {
@@ -41,8 +41,10 @@
     }
   },
   "dependencies": {
-    "@opencode/plugin": "2.2.5",
     "@opencode/ai": "2.2.5",
-    "effect": "4.0.6"
+    "@opencode/ai-host": "npm:@opencode/ai@2.4.5",
+    "@opencode/plugin": "2.2.5",
+    "effect": "4.0.6",
+    "effect-host": "npm:effect@4.1.0"
   }
 }

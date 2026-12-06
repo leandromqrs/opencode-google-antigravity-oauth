@@ -1,10 +1,11 @@
 import { randomUUID } from 'node:crypto';
-const offlineModule = await import(`./offline-opencode.js?runtime=${new URL(import.meta.url).searchParams.get('runtime') ?? ''}`) as typeof import('./offline-opencode.js');
-const { createOfflineModel } = offlineModule;
+// A distinct path prevents the host from reusing the pre-2.4.5 adapter after a reload.
+const offlineModule = await import(`./offline-opencode-245.js?runtime=${new URL(import.meta.url).searchParams.get('runtime') ?? ''}`) as typeof import('./offline-opencode-245.js');
+const { createHostOfflineModel } = offlineModule;
 import { binding, createHTTP, record, rejectConfigured, type Configuration, type Fetch, type PresetOAuthConfiguration } from './configured-security.js';
 import { CatalogDiagnostic } from './configured-catalog.js';
 import { isOfflineInferenceError } from './offline-error.js';
-import type { LanguageModel } from '@opencode/ai';
+import type { LanguageModel } from '@opencode/ai-host';
 import type { Credential } from '@opencode/plugin';
 
 interface Runtime {
@@ -47,7 +48,7 @@ export function model(modelID: string, settings: Record<string, unknown>): Langu
     if (input.issuer !== undefined && input.issuer !== runtime.config.oauth.issuer) rejectConfigured();
     for (const key of ['headers', 'body']) if (input[key] !== undefined && Object.keys(record(input[key], [])).length) rejectConfigured();
     const http = createHTTP(runtime.fetch);
-    return createOfflineModel({ provider: config.providerId, model: wire, ...(config.inference.project === '' && !('inference' in runtime.config) ? {} : { project: config.inference.project }),
+    return createHostOfflineModel({ provider: config.providerId, model: wire, ...(config.inference.project === '' && !('inference' in runtime.config) ? {} : { project: config.inference.project }),
       ...('mode' in runtime.config && runtime.config.mode === 'google-agy-oauth' ? { localIdentity: true } : {}),
       requestId: () => randomUUID(), textSemantics: config.inference.textSemantics, usageSemantics: config.inference.usageSemantics,
       transport: async function* (body, signal, options) {

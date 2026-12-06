@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import os from 'node:os';
 import { test } from 'node:test';
-import { make } from '@opencode/ai';
+import { AI } from '@opencode/ai-host';
+const { make } = AI;
 import { model, registerConfiguredRuntime } from '../dist/configured-driver.js';
 import { createCatalogClient } from '../dist/configured-catalog.js';
 import { fetchQuotaSummary } from '../dist/configured-quota.js';

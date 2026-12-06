@@ -127,7 +127,7 @@ test('SDK stream consumer break cancels and closes caller-owned transport', asyn
 
 test('offline factory stays a named helper alongside the inert root plugin and snapshots configuration', async () => {
   const exported = await import('opencode-google-antigravity-oauth/offline-opencode');
-  assert.deepEqual(Object.keys(exported).sort(), ['OfflineInferenceError', 'createOfflineModel']);
+  assert.deepEqual(Object.keys(exported).sort(), ['OfflineInferenceError', 'createHostOfflineModel', 'createOfflineModel']);
   assert.equal(typeof (await import('opencode-google-antigravity-oauth')).default.setup, 'function');
   const settings = config(fixture(candidate('x', 'STOP')));
   const model = createOfflineModel(settings);

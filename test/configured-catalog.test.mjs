@@ -5,7 +5,8 @@ import { createCatalogClient, CatalogDiagnostic } from '../dist/configured-catal
 import { createLocalAntigravityOAuthPlugin } from '../dist/configured-plugin.js';
 import { binding, validateLocalOAuthConfiguration } from '../dist/configured-security.js';
 import { model } from '../dist/configured-driver.js';
-import { make } from '@opencode/ai';
+import { AI } from '@opencode/ai-host';
+const { make } = AI;
 import { Model, Provider } from '@opencode/plugin';
 import { Schema } from 'effect';
 
@@ -445,7 +446,7 @@ test('local native dispatch uses daily inference path and rejects cached models 
   await h.run();
   const native = model('fixture-model', { ...h.added[0].info.settings, ...credential().metadata, apiKey: 'ignored-host-key' });
   const ai = make(); const result = await ai.generate({ model: native, prompt: 'synthetic' });
-  assert.equal(result.text, 'synthetic-answer'); assert.equal(result.usage.totalTokens, 3);
+  assert.equal(result.message.content.find(part => part.type === 'text')?.text, 'synthetic-answer'); assert.equal(result.usage.totalTokens, 3);
   h.select('B'); await assert.rejects(ai.generate({ model: native, prompt: 'synthetic' })); assert.equal(inference, 1); await h.cleanup();
 });
 
@@ -600,14 +601,14 @@ test('a cached host model resumes after an identical live catalog is renewed at 
     const settings = h.added[0].info.settings;
     const native = model('fixture-model', settings);
     const ai = make();
-    assert.equal((await ai.generate({ model: native, prompt: 'synthetic' })).text, 'answer');
+    assert.equal(await ai.text({ model: native, prompt: 'synthetic' }), 'answer');
     time += 60000;
     assert.throws(() => model('fixture-model', settings));
     await assert.rejects(ai.generate({ model: native, prompt: 'synthetic' }));
     assert.equal(inference, 1);
     await h.run();
     assert.equal(calls, 4);
-    assert.equal((await ai.generate({ model: native, prompt: 'synthetic' })).text, 'answer');
+    assert.equal(await ai.text({ model: native, prompt: 'synthetic' }), 'answer');
     assert.equal(inference, 2);
   } finally { await h.cleanup(); }
 });
@@ -701,7 +702,7 @@ test('a project-only catalog change invalidates the host cache and regenerates a
   try {
     const original = readModel();
     const ai = make();
-    assert.equal((await ai.generate({ model: original, prompt: 'synthetic' })).text, 'answer');
+    assert.equal(await ai.text({ model: original, prompt: 'synthetic' }), 'answer');
     assert.doesNotMatch(JSON.stringify(published), /fixture-private-/u);
     time += 60000;
     await providerHost.emit();
@@ -713,7 +714,7 @@ test('a project-only catalog change invalidates the host cache and regenerates a
     assert.equal(calls, 6); assert.equal(reloads, 1);
     const renewed = readModel();
     assert.notEqual(renewed, original);
-    assert.equal((await ai.generate({ model: renewed, prompt: 'synthetic' })).text, 'answer');
+    assert.equal(await ai.text({ model: renewed, prompt: 'synthetic' }), 'answer');
     await assert.rejects(ai.generate({ model: original, prompt: 'synthetic' }));
     assert.deepEqual(dispatchedProjects, ['fixture-private-first', 'fixture-private-second']);
     assert.doesNotMatch(JSON.stringify(published), /fixture-private-/u);
@@ -767,11 +768,11 @@ test('effort variants resolve the wire model in the driver; unknown wires are re
     const ai = make();
     const base = { ...entry.info.settings, ...credential().metadata, apiKey: 'ignored-host-key' };
     const defaultModel = model('gemini-3.8-flash', { ...base, ...flash.settings });
-    assert.equal((await ai.generate({ model: defaultModel, prompt: 'synthetic' })).text, 'answer');
+    assert.equal(await ai.text({ model: defaultModel, prompt: 'synthetic' }), 'answer');
     for (const effort of ['low', 'high']) {
       const variant = flash.variants.find(value => value.id === effort);
       const native = model('gemini-3.8-flash', { ...base, ...flash.settings, ...variant.settings });
-      assert.equal((await ai.generate({ model: native, prompt: 'synthetic' })).text, 'answer');
+      assert.equal(await ai.text({ model: native, prompt: 'synthetic' }), 'answer');
     }
     assert.deepEqual(dispatched, ['gemini-3.8-flash-medium', 'gemini-3.8-flash-low', 'gemini-3.8-flash-high']);
     assert.throws(() => model('gemini-3.8-flash', { ...base, ...flash.settings, antigravityModel: 'gemini-3.8-flash-ultra' }));

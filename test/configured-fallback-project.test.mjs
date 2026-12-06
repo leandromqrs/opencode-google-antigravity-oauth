@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { createProviderHost } from './helpers/provider-host.mjs';
 import { test } from 'node:test';
-import { make } from '@opencode/ai';
+import { AI } from '@opencode/ai-host';
+const { make } = AI;
 import { createCatalogClient } from '../dist/configured-catalog.js';
 import { model } from '../dist/configured-driver.js';
 import { createLocalAntigravityOAuthPlugin } from '../dist/configured-plugin.js';
@@ -41,7 +42,7 @@ test('403 fallback retains the validated project for inference without exposing 
     assert.equal(added.length, 1);
     assert.doesNotMatch(JSON.stringify(added), new RegExp(project));
     const native = model('gemini-3.8-flash', added[0].info.settings);
-    assert.equal((await make().generate({ model: native, prompt: 'synthetic' })).text, 'answer');
+    assert.equal(await make().text({ model: native, prompt: 'synthetic' }), 'answer');
     assert.equal(inferenceBody.project, project);
     assert.equal(inferenceBody.model, 'gemini-3.8-flash-medium');
   } finally { await cleanup(); }

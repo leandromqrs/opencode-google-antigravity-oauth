@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { make } from '@opencode/ai';
+import { AI } from '@opencode/ai-host';
+const { make } = AI;
 import * as retainedDriver from '../dist/configured-driver.js';
 
 function runtime() {
@@ -21,7 +22,7 @@ test('a retained provider factory resolves a runtime registered by a reloaded pl
   const settings = { configuredRuntime: registration.id, configuredConnection: 'synthetic-account' };
   try {
     const model = retainedDriver.model('synthetic-model', settings);
-    assert.equal((await make().generate({ model, prompt: 'synthetic' })).text, 'OK');
+    assert.equal(await make().text({ model, prompt: 'synthetic' }), 'OK');
   } finally { fixture.controller.abort(); registration.dispose(); }
   assert.throws(() => retainedDriver.model('synthetic-model', settings));
 });
@@ -35,6 +36,6 @@ test('disposing an older namespace registration does not remove a newer runtime'
     old.controller.abort(); previous.dispose(); previous.dispose();
     assert.throws(() => reloadedDriver.model('synthetic-model', { configuredRuntime: previous.id, configuredConnection: 'old-account' }));
     const model = retainedDriver.model('synthetic-model', { configuredRuntime: next.id, configuredConnection: 'current-account' });
-    assert.equal((await make().generate({ model, prompt: 'synthetic' })).text, 'OK');
+    assert.equal(await make().text({ model, prompt: 'synthetic' }), 'OK');
   } finally { old.controller.abort(); current.controller.abort(); previous.dispose(); next.dispose(); }
 });

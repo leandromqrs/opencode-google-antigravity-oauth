@@ -3,7 +3,8 @@ import { createProviderHost } from './helpers/provider-host.mjs';
 import { test } from 'node:test';
 import { Model, Provider, Credential } from '@opencode/plugin';
 import { Schema } from 'effect';
-import { make } from '@opencode/ai';
+import { AI } from '@opencode/ai-host';
+const { make } = AI;
 import { createSyntheticAntigravityPlugin as createAntigravityPlugin } from '../dist/configured-plugin.js';
 import { model as loadModel } from '../dist/configured-driver.js';
 
@@ -86,7 +87,7 @@ test('real V2 Plugin hooks -> code exchange -> native credential -> model loader
   const registeredModule = await import(state.provider.info.package);
   const native = driver(state, registeredModule.model);
   const response = await ai.generate({ model: native, prompt: 'synthetic prompt' });
-  assert.equal(response.text, 'synthetic-native-answer'); assert.equal(response.usage.totalTokens, 3);
+  assert.equal(response.message.content.find(part => part.type === 'text')?.text, 'synthetic-native-answer'); assert.equal(response.usage.totalTokens, 3);
   const inference = requests.at(-1);
   assert.equal(inference.url, config().inference.endpoint); assert.equal(inference.init.headers.Authorization, 'Bearer synthetic-access');
   assert.equal(inference.init.redirect, 'error'); assert.equal(inference.init.credentials, 'omit');
@@ -95,8 +96,8 @@ test('real V2 Plugin hooks -> code exchange -> native credential -> model loader
   const firstId = JSON.parse(inference.init.body).requestId;
   await ai.generate({ model: native, prompt: 'synthetic prompt' });
   assert.notEqual(JSON.parse(requests.at(-1).init.body).requestId, firstId);
-  await ai.generate({ model: native, prompt: 'synthetic prompt', id: 'synthetic-host-request' });
-  assert.equal(JSON.parse(requests.at(-1).init.body).requestId, 'synthetic-host-request');
+  await ai.generate({ model: native, prompt: 'synthetic prompt' });
+  assert.match(JSON.parse(requests.at(-1).init.body).requestId, /^[0-9a-f-]{36}$/);
   await cleanup(); assert.equal(state.disposed, 2);
   await assert.rejects(ai.generate({ model: native, prompt: 'x' }));
   assert.throws(() => driver(state));

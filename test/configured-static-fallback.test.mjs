@@ -6,7 +6,8 @@ import { Model } from '@opencode/plugin';
 import { createLocalAntigravityOAuthPlugin } from '../dist/configured-plugin.js';
 import { binding, validateLocalOAuthConfiguration } from '../dist/configured-security.js';
 import { model } from '../dist/configured-driver.js';
-import { make } from '@opencode/ai';
+import { AI } from '@opencode/ai-host';
+const { make } = AI;
 
 const options = { mode: 'google-agy-oauth', authorizationAcknowledged: true };
 const config = validateLocalOAuthConfiguration(options);
@@ -58,15 +59,15 @@ test('expired fallback rejects new and already constructed models until rediscov
     const settings = h.added[0].info.settings;
     const native = model('gemini-3.8-flash', settings);
     const ai = make();
-    assert.equal((await ai.generate({ model: native, prompt: 'synthetic' })).text, 'answer');
+    assert.equal(await ai.text({ model: native, prompt: 'synthetic' }), 'answer');
     time += 30000;
     assert.throws(() => model('gemini-3.8-flash', settings));
     await assert.rejects(ai.generate({ model: native, prompt: 'synthetic' }));
     assert.equal(inference, 1);
     await h.run();
     const renewed = model('gemini-3.8-flash', h.added[1].info.settings);
-    assert.equal((await ai.generate({ model: renewed, prompt: 'synthetic' })).text, 'answer');
-    assert.equal((await ai.generate({ model: native, prompt: 'synthetic' })).text, 'answer');
+    assert.equal(await ai.text({ model: renewed, prompt: 'synthetic' }), 'answer');
+    assert.equal(await ai.text({ model: native, prompt: 'synthetic' }), 'answer');
     assert.equal(inference, 3);
   } finally { await h.cleanup(); }
 });

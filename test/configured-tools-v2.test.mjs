@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import { createProviderHost } from './helpers/provider-host.mjs';
 import { test } from 'node:test';
-import { make, LLMEvent } from '@opencode/ai';
+import { AI, StreamEvent } from '@opencode/ai-host';
+import { Schema as HostSchema } from 'effect-host';
+const { make } = AI;
 import { Model } from '@opencode/plugin';
 import { Schema } from 'effect';
 import { createLocalAntigravityOAuthPlugin } from '../dist/configured-plugin.js';
@@ -42,8 +44,8 @@ for (const fallback of [false, true]) {
         inputSchema: { type: 'object', properties: { query: { type: 'string' } } } }] })) events.push(event);
       assert.equal(request.request.tools[0].functionDeclarations[0].name, 'lookup_tool');
       assert.deepEqual(events.find(event => event.type === 'tool-call'), { type: 'tool-call', id: 'c1', name: 'lookup-tool', input: { query: 'x' } });
-      assert.equal(events.at(-1).reason.normalized, 'tool-calls');
-      for (const event of events) Schema.decodeUnknownSync(LLMEvent)(event);
+      assert.equal(events.at(-1).reason, 'tool-calls');
+      for (const event of events) HostSchema.decodeUnknownSync(StreamEvent)(event);
     } finally { await cleanup(); }
   });
 }

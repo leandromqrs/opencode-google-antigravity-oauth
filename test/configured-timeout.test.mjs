@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { createHTTP } from '../dist/configured-security.js';
 import { inferOffline } from '../dist/offline-inference.js';
 import { model, registerConfiguredRuntime } from '../dist/configured-driver.js';
-import { Effect, Stream } from 'effect';
+import { ai } from '@opencode/ai-host';
 
 const url = 'https://inference.example/stream';
 const input = { model: 'synthetic-model', requestId: 'synthetic-request', contents: [{ role: 'user', parts: [{ text: 'x' }] }] };
@@ -93,8 +93,7 @@ test('request total timeout reaches a hanging injected transport and cleans up',
   assert.deepEqual(options.timeout, { total: 5, headers: 30, chunk: false });
 });
 
-test('the configured native route preserves request timeout through the driver to HTTP', async t => {
-  t.mock.timers.enable({ apis: ['setTimeout'] });
+test('the configured native route preserves request timeout through the driver to HTTP', async () => {
   let signal;
   const runtime = registerConfiguredRuntime({ config: {
     providerId: 'synthetic-provider', models: [{ id: 'synthetic-model', enabled: true }],
@@ -104,14 +103,7 @@ test('the configured native route preserves request timeout through the driver t
   fetch: async (_url, init) => { signal = init.signal; return new Promise(() => {}); } });
   try {
     const native = model('synthetic-model', { configuredRuntime: runtime.id, configuredConnection: 'synthetic-account' });
-    const lowered = await Effect.runPromise(native.route.body.from({ model: native, system: [], tools: [],
-      messages: [{ role: 'user', content: [{ type: 'text', text: 'x' }] }], timeout: { headers: 5, chunk: 900000 } }));
-    const operation = Effect.runPromise(Effect.scoped(Effect.gen(function* () {
-      const response = yield* native.route.transport.execute(lowered);
-      return yield* Stream.runCollect(response.frames);
-    })));
-    const failure = assert.rejects(operation);
-    await flush(); t.mock.timers.tick(5); await failure;
+    await assert.rejects(ai.generate({ model: native, prompt: 'x', http: { timeout: { headers: 5, chunk: 900000 } } }));
     assert.equal(signal.aborted, true);
   } finally { runtime.dispose(); }
 });
