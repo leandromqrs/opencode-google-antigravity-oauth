@@ -124,6 +124,7 @@ test('decoder rejects malformed framing/errors/UTF8, caps buffers and poisons fa
 
 test('finish is a local explicit policy and usage-only trailers remain separate chunks', () => {
   const d = createInferenceDecoder();
+  assert.deepEqual(d.push(frame({ response: { isKeepAlivePing: true } })), [{ candidates: [] }]);
   d.push(frame(wire([{ text: 'x' }], { finishReason: 'STOP' })));
   assert.deepEqual(d.push(frame({ response: { usageMetadata: { totalTokenCount: 1 } } }))[0].usage, { totalTokenCount: 1 });
   assert.deepEqual(d.finish(), []);

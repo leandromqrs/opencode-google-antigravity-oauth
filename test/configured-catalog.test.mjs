@@ -823,3 +823,12 @@ test('a plain base entry colliding with effort variants is superseded by the gro
   assert.deepEqual(flash.variants.map(value => value.id), ['low', 'medium']);
   assert.equal(flash.settings.antigravityModel, 'gemini-3.8-flash-medium');
 });
+
+test('catalog declares image input only for models that report image support', async () => {
+  let n = 0;
+  const client = createCatalogClient(async () => Response.json(++n === 1 ? {} : { models: {
+    seeing: { ...details(), supportsImages: true }, blind: details(), unsure: { ...details(), supportsImages: 'yes' },
+  }, agentModelSorts: [{ groups: [{ modelIds: ['seeing', 'blind', 'unsure'] }] }] }), new AbortController().signal);
+  const result = await client.discover('synthetic-access', async () => {});
+  assert.deepEqual(Object.fromEntries(result.models.map(m => [m.id, m.capabilities.input])), { seeing: ['text', 'image'], blind: ['text'], unsure: ['text'] });
+});

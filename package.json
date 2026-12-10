@@ -46,7 +46,7 @@
   },
   "dependencies": {
     "@opencode/ai": "2.2.5",
-    "@opencode/ai-host": "npm:@opencode/ai@2.4.5",
+    "@opencode/ai-host": "npm:@opencode/ai@2.5.1",
     "@opencode/plugin": "2.2.5",
     "effect": "4.0.6",
     "effect-host": "npm:effect@4.1.0"

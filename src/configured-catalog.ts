@@ -115,7 +115,7 @@ function decodeModels(value: unknown): Pick<Catalog, 'models' | 'excluded'> {
       || typeof detail.maxOutputTokens !== 'number' || !Number.isSafeInteger(detail.maxOutputTokens) || detail.maxOutputTokens <= 0 || detail.maxOutputTokens > 2147483647) continue;
     const name = typeof detail.displayName === 'string' && detail.displayName.trim() && detail.displayName.length <= 512 && !/[\x00-\x1f\x7f]/u.test(detail.displayName) ? detail.displayName : id;
     models.push({ id: Model.ID.make(id), modelID: Model.ID.make(id), providerID: Provider.ID.make(LOCAL_PROVIDER_ID), name,
-      capabilities: { tools: true, input: ['text'], output: ['text'] }, variants: [], time: { released: 0 }, cost: [], status: 'active', enabled: true,
+      capabilities: { tools: true, input: detail.supportsImages === true ? ['text', 'image'] : ['text'], output: ['text'] }, variants: [], time: { released: 0 }, cost: [], status: 'active', enabled: true,
       limit: { context: detail.maxTokens, output: detail.maxOutputTokens } });
   }
   return { models: groupEffortModels(models), excluded: Object.keys(entries).length - models.length };

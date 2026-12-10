@@ -5,12 +5,13 @@ import { Protocol, Route } from '@opencode/ai/route';
 import { Effect, Schema, Stream } from 'effect';
 import { LanguageModel as HostLanguageModel, Usage as HostUsage, AIError as HostAIError, InvalidRequestError as HostInvalidRequestError, InvalidProviderOutputError as HostInvalidProviderOutputError, QuotaExceededError as HostQuotaExceededError, RateLimitError as HostRateLimitError, ProviderInternalError as HostProviderInternalError, AuthenticationError as HostAuthenticationError, TransportError as HostTransportError, type LLMRequest as HostRequest, type StreamEvent as HostEvent } from '@opencode/ai-host';
 import { Api as HostApi } from '@opencode/ai-host/internal';
-import { Stream as HostStream } from 'effect-host';
+import { Effect as HostEffect, Stream as HostStream } from 'effect-host';
+import { HttpClientRequest as HostHttpRequest, HttpClientResponse as HostHttpResponse } from 'effect-host/http';
 import type { OfflineTransport } from './offline-inference.js';
 
 // OfflineInferenceError keeps a single identity via the stable offline-error module.
 const inferenceModule = await import(`./offline-inference.js?runtime=${new URL(import.meta.url).searchParams.get('runtime') ?? ''}`) as typeof import('./offline-inference.js');
-const { buildInferenceRequest, inferOffline, OfflineInferenceError } = inferenceModule;
+const { buildInferenceRequest, imageMimeTypes, inferOffline, OfflineInferenceError } = inferenceModule;
 export { OfflineInferenceError };
 import { inferenceTimeout, type InferenceTimeout } from './inference-timeout.js';
 import { isOfflineInferenceError } from './offline-error.js';
@@ -106,9 +107,68 @@ function hostOutputError(error: unknown): HostAIError {
     case 'Authentication': return new HostAIError({ reason: new HostAuthenticationError({ message }) });
     case 'InvalidRequest': return new HostAIError({ reason: new HostInvalidRequestError({ message }) });
     case 'Transport': return new HostAIError({ reason: new HostTransportError({ message, transport: 'http', operation: 'request' }) });
-    default: return new HostAIError({ reason: new HostInvalidProviderOutputError({ message }) });
+    default: return new HostAIError({ reason: new HostInvalidProviderOutputError({ message,
+      ...(reason._tag === 'InvalidProviderOutput' && reason.classification !== undefined ? { classification: reason.classification } : {}) }) });
   }
 }
+type HostApiRecord = ReturnType<typeof HostApi.make>;
+
+// OpenCode recognizes only errors built by its own copy of `@opencode/ai`; ours reach the session as a generic stream
+// failure, losing the reason and the retry. Its request executor builds them from the failure replayed here as a local
+// response. The middleware never calls `send`, so nothing reaches the network.
+function raisedByHost(transport: HostApiRecord['transport']): HostApiRecord['transport'] {
+  return { ...transport, execute: (prepared, request, runtime, options) =>
+    HostEffect.map(transport.execute(prepared, request, runtime, options), execution => ({ ...execution,
+      frames: execution.frames.pipe(HostStream.catch(error => HostStream.fromEffect(
+        runtime.http.execute(HostHttpRequest.post('https://offline-inference.local/'), replayFailure(error))
+          .pipe(HostEffect.flatMap(() => HostEffect.fail(error)))))),
+    })) };
+}
+
+function replayFailure(error: unknown) {
+  return (request: HostHttpRequest.HttpClientRequest) => {
+    const reason = error instanceof HostAIError ? error.reason : undefined;
+    const message = reason?.message ?? 'Offline model: stream failed';
+    const lost = reason?._tag === 'Transport' || (reason?._tag === 'InvalidProviderOutput' && reason.classification === 'incomplete-stream');
+    if (lost) return HostEffect.fail(new Error(message));
+    const status = reason?._tag === 'QuotaExceeded' || reason?._tag === 'RateLimit' ? 429
+      : reason?._tag === 'Authentication' ? 401 : reason?._tag === 'ProviderInternal' ? 500 : 400;
+    const delay = reason && 'retryAfterMs' in reason ? reason.retryAfterMs : undefined;
+    return HostEffect.succeed(HostHttpResponse.fromWeb(request, Response.json(
+      { error: { message, ...(reason?._tag === 'QuotaExceeded' ? { code: 'insufficient_quota' } : {}) } },
+      { status, headers: delay === undefined ? {} : { 'retry-after-ms': String(delay) } })));
+  };
+}
+
+// Every request replays the whole history, so images are bounded to keep a long session under the request limit.
+const maxImages = 8, maxImageBytes = 4 * 1_048_576;
+type InlineImage = { readonly mimeType: string; readonly data: string; readonly bytes: number };
+
+function inlineImage(part: unknown): InlineImage | undefined {
+  const media = (part as { media?: { source?: { type?: unknown; data?: unknown; url?: unknown }; mediaType?: unknown } }).media;
+  const mimeType = typeof media?.mediaType === 'string' ? media.mediaType.toLowerCase() : undefined;
+  if (!media?.source || mimeType === undefined || !imageMimeTypes.includes(mimeType)) return undefined;
+  const { type, data, url } = media.source;
+  if (type === 'bytes' && data instanceof Uint8Array) return { mimeType, data: Buffer.from(data).toString('base64'), bytes: data.byteLength };
+  if (type === 'base64' && typeof data === 'string') return { mimeType, data, bytes: Math.floor(data.length * 3 / 4) };
+  const encoded = type === 'url' && typeof url === 'string' ? /^data:([^;,]+);base64,([A-Za-z0-9+/=]+)$/u.exec(url) : null;
+  return encoded ? { mimeType, data: encoded[2]!, bytes: Math.floor(encoded[2]!.length * 3 / 4) } : undefined;
+}
+
+function recentImages(messages: ReadonlyArray<{ readonly role: string; readonly content: ReadonlyArray<unknown> }>): ReadonlySet<unknown> {
+  const kept = new Set<unknown>();
+  let total = 0;
+  for (const message of [...messages].reverse()) {
+    if (message.role !== 'user') continue;
+    for (const part of [...message.content].reverse()) {
+      if ((part as { type?: unknown }).type !== 'media') continue;
+      const image = inlineImage(part);
+      if (image && kept.size < maxImages && total + image.bytes <= maxImageBytes) { kept.add(part); total += image.bytes; }
+    }
+  }
+  return kept;
+}
+
 function formatDelay(milliseconds: number): string {
   const minutes = Math.ceil(milliseconds / 60_000);
   if (minutes < 60) return `${minutes}m`;
@@ -280,6 +340,7 @@ function lower(request: NativeRequest, config: OfflineModelConfig): Lowered {
   // on a model/provider switch (and Antigravity does not expose Claude's), so unsigned reasoning is sent as
   // readable text instead of a thought block for Claude wire models.
   const claudeWire = config.model.toLowerCase().includes('claude');
+  const keptImages = recentImages(request.messages);
   const contents = request.messages.map(message => {
     fields(message, ['id', 'role', 'content'], 'input_message');
     const messageId: unknown = Object.getOwnPropertyDescriptor(message, 'id')?.value;
@@ -311,6 +372,12 @@ function lower(request: NativeRequest, config: OfflineModelConfig): Lowered {
           ...(signature === undefined ? {} : { thoughtSignature: signature }) };
       }
       if (part.type === 'text' && message.role === 'user') return parts([part])[0];
+      if ((part as { type: string }).type === 'media' && message.role === 'user') {
+        fields(part, ['type', 'media', 'filename'], 'input_part');
+        const image = keptImages.has(part) ? inlineImage(part) : undefined;
+        return image ? { inlineData: { mimeType: image.mimeType, data: image.data } }
+          : { text: '[Image omitted: unsupported type, too large, or older than the most recent images in this conversation]' };
+      }
       if (part.type === 'tool-call' && message.role === 'assistant') {
         fields(part, ['type', 'id', 'name', 'namespace', 'input', 'providerMetadata', 'providerExecuted', 'cache'], 'input_part');
         const providerExecuted: unknown = Object.getOwnPropertyDescriptor(part, 'providerExecuted')?.value;
@@ -395,6 +462,33 @@ function lower(request: NativeRequest, config: OfflineModelConfig): Lowered {
   return { input, names: declared, originals: new Set(declared.values()), history, historyCount: names.size - declared.size, ...(timeout === undefined ? {} : { timeout }) };
 }
 
+// The host calls provider metadata `native`; the shared lowering still uses the earlier `providerMetadata` name.
+function fromHostMessage(message: HostRequest['messages'][number]) {
+  return { ...message, content: message.content.map(part => {
+    if (!('native' in part) || part.native === undefined) return part;
+    const { native, ...rest } = part;
+    return { ...rest, providerMetadata: native };
+  }) };
+}
+
+function toHostEvent(event: LLMEvent): HostEvent {
+  if (event.type === 'finish' || event.type === 'step-finish') {
+    const { reason, usage, providerMetadata, ...rest } = event;
+    return { ...rest, reason: reason.normalized, raw: reason.raw,
+      ...(providerMetadata === undefined ? {} : { native: providerMetadata }),
+      ...(usage === undefined ? {} : { usage: toHostUsage(usage) }) } as HostEvent;
+  }
+  if (!('providerMetadata' in event)) return event as unknown as HostEvent;
+  const { providerMetadata, ...rest } = event;
+  return { ...rest, ...(providerMetadata === undefined ? {} : { native: providerMetadata }) } as unknown as HostEvent;
+}
+
+function toHostUsage({ providerMetadata, inputTokens, totalTokens, outputTokens, nonCachedInputTokens, cacheReadInputTokens, cacheWriteInputTokens, reasoningTokens }: Usage): HostUsage {
+  const counts = { inputTokens, totalTokens, outputTokens, nonCachedInputTokens, cacheReadInputTokens, cacheWriteInputTokens, reasoningTokens };
+  return new HostUsage({ ...Object.fromEntries(Object.entries(counts).filter(([, value]) => value !== undefined)),
+    ...(providerMetadata === undefined ? {} : { native: providerMetadata }) });
+}
+
 function lowerHost(request: HostRequest, config: OfflineModelConfig): Lowered {
   const raw = request as unknown as Record<string, unknown>;
   fields(raw, ['model', 'system', 'messages', 'tools', 'http', 'native', 'temperature', 'topP', 'maxTokens', 'stop', 'affinity', 'toolChoice', 'cache', 'includeRaw'], 'input_root');
@@ -405,7 +499,7 @@ function lowerHost(request: HostRequest, config: OfflineModelConfig): Lowered {
   const http = request.http;
   if (http) fields(http, ['headers', 'timeout'], 'input_http');
   const normalized = {
-    model: request.model, system: request.system, messages: request.messages, tools: request.tools,
+    model: request.model, system: request.system, messages: request.messages.map(fromHostMessage), tools: request.tools,
     ...(request.temperature === undefined ? {} : { temperature: request.temperature }),
     ...(request.topP === undefined ? {} : { topP: request.topP }),
     ...(request.maxTokens === undefined ? {} : { maxTokens: request.maxTokens }),
@@ -587,13 +681,7 @@ export function createOfflineModel(config: OfflineModelConfig): LanguageModel {
         async function* run(): AsyncGenerator<HostEvent> {
           try {
             const lowered = lowerHost(request, snapshot);
-            for await (const event of events(lowered, snapshot, controller.signal)) {
-              if (event.type === 'finish' || event.type === 'step-finish') {
-                const { reason, usage, ...rest } = event;
-                yield { ...rest, reason: reason.normalized, raw: reason.raw,
-                  ...(usage === undefined ? {} : { usage: new HostUsage({ ...usage }) }) } as HostEvent;
-              } else yield event as unknown as HostEvent;
-            }
+            for await (const event of events(lowered, snapshot, controller.signal)) yield toHostEvent(event);
           } finally { controller.abort(); }
         }
         return HostStream.fromAsyncIterable(run(), error => error instanceof NativeInputError
@@ -607,6 +695,9 @@ export function createOfflineModel(config: OfflineModelConfig): LanguageModel {
 
 export function createHostOfflineModel(config: OfflineModelConfig): HostLanguageModel {
   const legacy = createOfflineModel(config);
-  const api = (legacy as unknown as { api: Parameters<typeof HostLanguageModel.make>[0]['api'] }).api;
-  return HostLanguageModel.make({ id: config.model, provider: config.provider, api });
+  const native = (legacy as unknown as { api: HostApiRecord }).api;
+  const api = { ...native, transport: raisedByHost(native.transport) };
+  // `make` hides the API record behind a symbol private to this copy of the package. OpenCode runs its own copy,
+  // which only recognizes the record itself.
+  return Object.assign(HostLanguageModel.make({ id: config.model, provider: config.provider, api }), { api });
 }

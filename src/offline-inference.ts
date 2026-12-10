@@ -96,13 +96,26 @@ function json(value: unknown, limit = MAX_BYTES): JsonValue {
   return clone(value, 0);
 }
 
-function parts(value: unknown, limit = MAX_BYTES): JsonObject[] {
+export const imageMimeTypes: readonly string[] = ['image/png', 'image/jpeg', 'image/webp', 'image/gif', 'image/heic', 'image/heif'];
+
+function inlineImage(value: unknown, limit: number): JsonObject {
+  const image = object(value);
+  keys(image, ['mimeType', 'data']);
+  if (typeof image.mimeType !== 'string' || !imageMimeTypes.includes(image.mimeType)) fail('unsupported', 'inline_mime');
+  const data = text(image.data, false, limit);
+  if (!/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/u.test(data)) fail('invalid', 'inline_data');
+  return { mimeType: image.mimeType, data };
+}
+
+// Only requests carry images; a candidate that answers with one is not supported.
+function parts(value: unknown, limit = MAX_BYTES, media = false): JsonObject[] {
   return list(value, 1024, true).map(entry => {
     const part = object(entry);
-    keys(part, ['text', 'functionCall', 'functionResponse', 'thought', 'thoughtSignature']);
-    const data = ['text', 'functionCall', 'functionResponse'].filter(key => Object.hasOwn(part, key));
+    keys(part, media ? ['text', 'inlineData', 'functionCall', 'functionResponse', 'thought', 'thoughtSignature'] : ['text', 'functionCall', 'functionResponse', 'thought', 'thoughtSignature']);
+    const data = ['text', 'inlineData', 'functionCall', 'functionResponse'].filter(key => Object.hasOwn(part, key));
     if (data.length !== 1) responseLocation('part_payload_count', () => fail());
     const result: JsonObject = {};
+    if (Object.hasOwn(part, 'inlineData')) result.inlineData = inlineImage(part.inlineData, limit);
     if (Object.hasOwn(part, 'text')) result.text = responseLocation('part_text', () => text(part.text, true, limit));
     for (const kind of ['functionCall', 'functionResponse']) {
       if (!Object.hasOwn(part, kind)) continue;
@@ -133,7 +146,7 @@ function parts(value: unknown, limit = MAX_BYTES): JsonObject[] {
 function content(value: unknown, system = false, limit = MAX_BYTES): JsonObject {
   const entry = object(value);
   keys(entry, ['role', 'parts']);
-  const result: JsonObject = { parts: parts(entry.parts, limit) };
+  const result: JsonObject = { parts: parts(entry.parts, limit, !system) };
   if (Object.hasOwn(entry, 'role')) {
     if (!['user', 'model'].includes(entry.role as string)) fail('unsupported');
     result.role = entry.role as string;
@@ -209,7 +222,8 @@ export function convertInferenceResponse(value: unknown): InferenceChunk {
     }
     return object(value);
   });
-  keys(response, ['candidates', 'usageMetadata', 'promptFeedback', 'modelVersion', 'responseId', 'createTime']);
+  keys(response, ['candidates', 'usageMetadata', 'promptFeedback', 'modelVersion', 'responseId', 'createTime', 'isKeepAlivePing']);
+  if (Object.hasOwn(response, 'isKeepAlivePing') && typeof response.isKeepAlivePing !== 'boolean') fail('invalid');
   if (Object.hasOwn(response, 'promptFeedback')) {
     const feedback = object(response.promptFeedback);
     if (Object.hasOwn(feedback, 'blockReason') && ![0, 'BLOCKED_REASON_UNSPECIFIED'].includes(feedback.blockReason as string | number)) fail('remote');
