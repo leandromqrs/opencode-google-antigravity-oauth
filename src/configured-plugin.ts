@@ -107,7 +107,10 @@ function configuredPlugin(config: Configuration | PresetOAuthConfiguration, depe
       };
       const accountEmail = async (id: string, access: string, signal: AbortSignal): Promise<string> => {
         const cached = accountEmails.get(id);
-        if (cached !== undefined) return cached;
+        if (cached !== undefined) {
+          emailByAccess.set(access, cached);
+          return cached;
+        }
         const email = await fetchAccountEmail(dependencies.fetch, access, signal);
         if (email) { accountEmails.set(id, email); emailByAccess.set(access, email); }
         return email ?? '';
@@ -178,6 +181,10 @@ function configuredPlugin(config: Configuration | PresetOAuthConfiguration, depe
                    try { await assertSelection(selected); }
                    catch { transaction.cancel(); return rejectConfigured(); }
                    const credential = await transaction.complete(responseUrl);
+                   if (local) {
+                     const email = await fetchAccountEmail(dependencies.fetch, credential.access, controller.signal);
+                     if (email) emailByAccess.set(credential.access, email);
+                   }
                    await assertSelection(selected);
                    return credential;
                 },
@@ -314,6 +321,14 @@ function configuredPlugin(config: Configuration | PresetOAuthConfiguration, depe
           if (snapshot.entry) editor.add(snapshot.entry);
         }));
         providerReady = true;
+        if (local && ctx.session) {
+          registrations.push(await ctx.session.hook('retry', async event => {
+            if (!event.decision.retry) return;
+            const current = await ctx.integration.connection.active(config.integrationId);
+            const published = snapshot.entry?.sourceConnection;
+            if (current?.type === 'credential' && (published?.type !== 'credential' || current.id !== published.id || refreshing || reloadPending)) await refresh();
+          }, { providerID: Provider.ID.make(LOCAL_PROVIDER_ID) }));
+        }
         if (reloadPending) await refresh();
         timer = setInterval(() => { void refresh(); }, 5000);
         timer.unref();

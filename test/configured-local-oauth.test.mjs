@@ -26,6 +26,7 @@ test('explicit local client setup is inert; only code/refresh requests lazily lo
   let loads = 0;
   const requests = [];
   const host = await setup(plugins.createAntigravityPlugin(options(), { loadLocalClientSecret: async () => { loads++; return fakeSecret; }, fetch: async (url, init) => {
+    if (url === 'https://www.googleapis.com/oauth2/v3/userinfo') return Response.json({ email: 'connected@example.com' });
     requests.push({ url, init }); return response();
   } }));
   assert.equal(loads, 0); assert.equal(requests.length, 0);
@@ -34,6 +35,7 @@ test('explicit local client setup is inert; only code/refresh requests lazily lo
   assert.equal(loads, 0); assert.equal(new URL(transaction.url).searchParams.has('client_secret'), false);
   assert.match(transaction.instructions, /Copy the code shown/u);
   const credential = await transaction.callback('fixture-local-code');
+  assert.equal(host.method.label(credential), 'connected@example.com');
   await host.method.refresh(credential);
   assert.equal(loads, 2); assert.equal(requests.length, 2);
   for (const { url, init } of requests) {
@@ -150,7 +152,9 @@ test('local mode retains safe diagnostics and duplicate-winner/account-switch fe
   }
   let release;
   const host = await setup(plugins.createLocalAntigravityOAuthPlugin(options(), { loadLocalClientSecret: async () => fakeSecret,
-    fetch: async () => new Promise(resolve => { release = () => resolve(response()); }),
+    fetch: async url => url === 'https://www.googleapis.com/oauth2/v3/userinfo'
+      ? Response.json({}, { status: 503 })
+      : new Promise(resolve => { release = () => resolve(response()); }),
   }));
   const transaction = await host.method.authorize();
   const winner = transaction.callback('fixture-local-winner');

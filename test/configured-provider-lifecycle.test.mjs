@@ -8,7 +8,7 @@ const config = validateLocalOAuthConfiguration(options);
 const connection = id => id && ({ type: 'credential', method: 'oauth', id });
 
 async function host(initial, fetch, now = Date.now) {
-  let selected = connection(initial), callback, wake;
+  let selected = connection(initial), callback, wake, retry;
   let reloads = 0, requests = 0;
   let cached, failReload = false;
   const queue = [];
@@ -29,6 +29,10 @@ async function host(initial, fetch, now = Date.now) {
         cached = undefined;
       },
     },
+    session: { hook: async (name, fn, filter) => {
+      assert.equal(name, 'retry'); assert.equal(filter.providerID, 'antigravity-local');
+      retry = fn; return { dispose: async () => {} };
+    } },
     event: {
       async *subscribe({ signal }) {
         const abort = () => wake?.();
@@ -47,6 +51,7 @@ async function host(initial, fetch, now = Date.now) {
   return {
     cleanup,
     select(id) { selected = connection(id); },
+    retry: () => retry({ decision: { retry: true, delay: 0 } }),
     get requests() { return requests; },
     get reloads() { return reloads; },
     failNextReload() { failReload = true; },
@@ -111,6 +116,19 @@ test('switching credentials publishes only the newly selected account inventory'
     h.select('B');
     await h.event('credential.switched');
     assert.equal(h.render()[0].sourceConnection.id, 'B');
+    assert.equal(h.requests, 4);
+  } finally { await h.cleanup(); }
+});
+
+test('an immediate retry after credential activation waits for the new account catalog', async () => {
+  const h = await host('A', fallbackTransport());
+  try {
+    assert.equal(h.read()[0].sourceConnection.id, 'A');
+    h.select('B');
+    await h.retry();
+    assert.equal(h.read()[0].sourceConnection.id, 'B');
+    assert.equal(h.requests, 4);
+    await h.retry();
     assert.equal(h.requests, 4);
   } finally { await h.cleanup(); }
 });

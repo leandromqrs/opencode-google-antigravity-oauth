@@ -39,6 +39,11 @@ async function setup(t) {
     now: () => now,
     loadLocalClientSecret: async () => clientSecret,
     fetch: async (url, init) => {
+      if (url === 'https://www.googleapis.com/oauth2/v3/userinfo') {
+        assert.equal(init.method, 'GET');
+        assert.equal(new Headers(init.headers).get('authorization'), `Bearer ${ACCESS_A}`);
+        return Response.json({ email: 'connected@example.com' });
+      }
       requests.push({ url, init });
       if (init.method !== 'POST' || ![tokenEndpoint, loadEndpoint, modelsEndpoint].includes(url)) {
         unexpected.push('unhandled endpoint or method');

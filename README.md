@@ -20,7 +20,7 @@ The plugin connects your Antigravity account to OpenCode with OAuth PKCE, discov
 ## Requirements
 
 - Node.js 22+ and npm.
-- OpenCode V2 (the plugin pins the OpenCode 2.2.5 SDK).
+- OpenCode 2.5.1 (the plugin uses the 2.2.5 plugin SDK and the 2.5.1 host adapter).
 - An OpenCode Quota build with [`mode: "published"`](https://github.com/slkiser/opencode-quota/pull/518) support for quota publication.
 
 ## Installation
@@ -44,6 +44,8 @@ The plugin connects your Antigravity account to OpenCode with OAuth PKCE, discov
      }
    }
    ```
+
+If another plugin changes the active connection in a retry hook, list it before this plugin. The Antigravity retry hook waits for the selected account's catalog before returning control to OpenCode.
 
 ## Sign in
 
