@@ -6,7 +6,7 @@ import { buildInferenceRequest } from '../dist/offline-inference.js';
 
 const frame = value => new TextEncoder().encode(`data: ${JSON.stringify(value)}\n\n`);
 const stop = { response: { candidates: [{ index: 0, content: { role: 'model', parts: [{ text: 'ok' }] }, finishReason: 'STOP' }], usageMetadata: { promptTokenCount: 1, candidatesTokenCount: 1, totalTokenCount: 2 } } };
-const config = transport => ({ provider: 'antigravity-local', model: 'gemini-3.8-flash', requestId: 'probe', textSemantics: 'delta', usageSemantics: 'cumulative-snapshot', transport, localIdentity: true });
+const config = transport => ({ provider: 'google-antigravity', model: 'gemini-3.8-flash', requestId: 'probe', textSemantics: 'delta', usageSemantics: 'cumulative-snapshot', transport, localIdentity: true });
 const ai = make();
 const okTransport = async function* () { yield frame(stop); };
 const tool = i => ({ type: 'tool', name: `tool_${i}`, description: 'synthetic', inputSchema: { type: 'object', properties: { a: { type: 'string' } } } });

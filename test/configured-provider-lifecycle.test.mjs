@@ -30,7 +30,7 @@ async function host(initial, fetch, now = Date.now) {
       },
     },
     session: { hook: async (name, fn, filter) => {
-      assert.equal(name, 'retry'); assert.equal(filter.providerID, 'antigravity-local');
+      assert.equal(name, 'retry'); assert.equal(filter.providerID, 'google-antigravity');
       retry = fn; return { dispose: async () => {} };
     } },
     event: {

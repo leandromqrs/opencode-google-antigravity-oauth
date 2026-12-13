@@ -2,7 +2,7 @@ import { Model, Provider } from '@opencode/plugin';
 import type { Fetch } from './configured-security.js';
 import { localCliUserAgent } from './configured-user-agent.js';
 
-export const LOCAL_PROVIDER_ID = 'antigravity-local';
+export const LOCAL_PROVIDER_ID = 'google-antigravity';
 export const LOCAL_INFERENCE_ENDPOINT = 'https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse';
 const origin = 'https://daily-cloudcode-pa.googleapis.com';
 const stages = ['loadCodeAssist', 'onboardUser', 'operation', 'fetchAvailableModels', 'inference'] as const;

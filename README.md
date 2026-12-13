@@ -55,7 +55,9 @@ opencode auth login google-agy-oauth --method configured-pkce
 
 Open the authorization URL, sign in with your Google account, and paste the code shown on the Antigravity callback page. Paste only that code, never an access or refresh token and never the address-bar URL.
 
-After sign-in, select an `antigravity-local` model. The catalog is discovered automatically and refreshed while the connection is active.
+After sign-in, select a `google-antigravity` model. The catalog is discovered automatically and refreshed while the connection is active.
+
+When upgrading, replace `antigravity-local` with `google-antigravity` in saved model references and quota settings. Existing `google-agy-oauth` connections remain valid.
 
 Options:
 
@@ -73,7 +75,7 @@ With `publishQuota: true`, the plugin reads the account's quota summary with the
 Register the source in the OpenCode Quota settings, under `providers.custom`:
 
 ```json
-{ "id": "antigravity-quota", "providerId": "antigravity-local", "label": "Google Antigravity", "mode": "published" }
+{ "id": "antigravity-quota", "providerId": "google-antigravity", "label": "Google Antigravity", "mode": "published" }
 ```
 
 The legacy `quotaBridge` option still serves the same quota over an authenticated loopback HTTP endpoint for Quota builds without published support. It is kept for compatibility; new setups should use `publishQuota`.

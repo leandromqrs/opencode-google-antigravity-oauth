@@ -17,14 +17,14 @@ const idleSignal = () => new AbortController().signal;
 test('does not submit a snapshot without an accepted ticket', async () => {
   const calls = [];
   await publishQuotaOnce(async input => { calls.push(input); return { accepted: true }; }, async () => quotaV1FromSummary(summary, observedAt), idleSignal());
-  assert.deepEqual(calls, [{ providerId: 'antigravity-local' }]);
+  assert.deepEqual(calls, [{ providerId: 'google-antigravity' }]);
 });
 
 test('publishes the account quota with the receiver ticket', async () => {
   const calls = [];
   const send = async input => { calls.push(input); return { accepted: true, ticket: 'fixture-ticket' }; };
   await publishQuotaOnce(send, async () => quotaV1FromSummary(summary, observedAt), idleSignal());
-  assert.deepEqual(calls[1], { providerId: 'antigravity-local', ticket: 'fixture-ticket', snapshot: quotaV1FromSummary(summary, observedAt) });
+  assert.deepEqual(calls[1], { providerId: 'google-antigravity', ticket: 'fixture-ticket', snapshot: quotaV1FromSummary(summary, observedAt) });
 });
 
 test('withdraws the row when the account quota is unavailable', async () => {
@@ -103,7 +103,7 @@ test('local plugin publishes account quota through the receiver without a bridge
   try {
     while (!publications.some(call => call.ticket && call.snapshot?.entries?.length)) await sleep(2);
     const published = publications.find(call => call.ticket);
-    assert.equal(published.providerId, 'antigravity-local');
+    assert.equal(published.providerId, 'google-antigravity');
     assert.equal(published.snapshot.entries[0].percentRemaining, 75);
     assert.ok(quotaRequests >= 1);
     assert.equal(process.env.ANTIGRAVITY_QUOTA_BRIDGE_KEY, undefined);

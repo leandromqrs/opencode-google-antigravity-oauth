@@ -51,7 +51,7 @@ test('publishes the quota of every connected account, labelled by email', async 
   try {
     while (!h.publications.some(call => call.ticket && call.snapshot?.entries?.length >= 2)) await sleep(2);
     const published = h.publications.find(call => call.ticket && call.snapshot.entries.length >= 2);
-    assert.equal(published.providerId, 'antigravity-local');
+    assert.equal(published.providerId, 'google-antigravity');
     const entries = published.snapshot.entries;
     assert.equal(entries.length, 2);
     assert.equal(new Set(entries.map(entry => entry.name)).size, 2);

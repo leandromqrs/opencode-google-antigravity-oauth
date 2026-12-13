@@ -225,7 +225,7 @@ test('native local provider uses existing credential binding and singleflight ca
   const h = await host(async () => Response.json(++n % 2 ? { cloudaicompanionProject: 'fixture-project' } : catalog()));
   await Promise.all([h.run(), h.run()]); await h.run();
   assert.equal(n, 2); assert.equal(h.added.length, 3);
-  const provider = h.added[0]; assert.equal(provider.sourceConnection.id, 'A'); assert.equal(provider.info.id, 'antigravity-local');
+  const provider = h.added[0]; assert.equal(provider.sourceConnection.id, 'A'); assert.equal(provider.info.id, 'google-antigravity');
   Schema.decodeUnknownSync(Provider.Info)(provider.info); Schema.decodeUnknownSync(Model.Info)(provider.models[0]);
   assert.equal(provider.models[0].id, 'fixture-model');
   assert.doesNotThrow(() => model('fixture-model', provider.info.settings));
