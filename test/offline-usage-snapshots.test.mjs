@@ -12,6 +12,21 @@ const configuration = transport => ({ provider: 'synthetic', model: 'synthetic-m
 const fixture = (...responses) => async function* () { for (const response of responses) yield frame(response); };
 const generate = (...responses) => ai.generate({ model: createOfflineModel(configuration(fixture(...responses))), prompt: 'synthetic' });
 
+test('Neon modality breakdowns neither double-count usage nor replace a snapshot in a trailer', async () => {
+  const counts = { promptTokenCount: 8, candidatesTokenCount: 2, totalTokenCount: 10 };
+  const details = {
+    candidatesTokensDetails: [{ modality: 'TEXT', tokenCount: 2 }],
+    promptTokensDetails: [{ modality: 1, tokenCount: 5 }, { modality: 'IMAGE', tokenCount: 3 }],
+    cacheTokensDetails: [{ modality: 'TEXT' }],
+    cacheWriteTokensDetails: [{ modality: 'TEXT', ttl: '300s', tokenCount: 5 }],
+    toolUsePromptTokensDetails: [],
+  };
+  const result = await generate({ ...terminal, usageMetadata: { ...details, ...counts } }, { usageMetadata: details });
+  assert.equal(result.text, 'OK');
+  assert.deepEqual(result.usage.providerMetadata.offlineInference, counts);
+  assert.equal((await generate({ ...terminal, usageMetadata: details })).usage, undefined);
+});
+
 test('identical usage snapshots are not added and finish carries the last exact report', async () => {
   const snapshot = { promptTokenCount: 3, candidatesTokenCount: 2, totalTokenCount: 7, thoughtsTokenCount: 2 };
   const result = await generate({ ...terminal, usageMetadata: snapshot }, { usageMetadata: snapshot });

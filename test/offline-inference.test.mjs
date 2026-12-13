@@ -52,6 +52,29 @@ test('converts content, thought/signature, tool identity and zero/absent usage w
   assert.deepEqual(JSON.parse(buildInferenceRequest({ ...input(), contents: [{ role: 'user', parts: [toolResponse] }] })).request.contents[0].parts, [toolResponse]);
 });
 
+test('traffic and billable usage metadata do not add token counts', () => {
+  const decode = usageMetadata => convertInferenceResponse({ response: { usageMetadata } });
+  const metadata = { trafficType: 'ON_DEMAND', billablePromptUsage: { textCount: 10, imageCount: 1 },
+    billableCachedContentUsage: { videoDurationSeconds: 0, audioDurationSeconds: 2 } };
+  assert.deepEqual(decode(metadata), { candidates: [] });
+  assert.deepEqual(decode({ ...metadata, trafficType: 1, promptTokenCount: 3 }).usage, { promptTokenCount: 3 });
+  for (const invalid of [{ trafficType: false }, { billablePromptUsage: [] }, { billableCachedContentUsage: { textCount: -1 } },
+    { billablePromptUsage: { totalTokenCount: 1 } }, { unknownUsage: [] }]) {
+    assert.throws(() => decode(invalid), error => error.location === 'usage');
+  }
+});
+
+test('rejects malformed modality breakdowns and still requires a finish reason', () => {
+  for (const candidatesTokensDetails of [null, {}, [null], [{ modality: {} }], [{ tokenCount: -1 }],
+    [{ tokenCount: 1.5 }], [{ tokenCount: 2 ** 31 }], [{ tokenCount: '3' }], [{ functionCall: {} }]]) {
+    assert.throws(() => convertInferenceResponse({ response: { usageMetadata: { candidatesTokensDetails } } }),
+      error => error.location === 'usage');
+  }
+  const decoder = createInferenceDecoder();
+  decoder.push(frame({ response: { usageMetadata: { candidatesTokensDetails: [{ modality: 'TEXT', tokenCount: 1 }] } } }));
+  assert.throws(() => decoder.finish(), code('truncated'));
+});
+
 test('rejects unsupported input, conflicting oneofs, malformed arguments and invalid numeric values', () => {
   for (const change of [{ model: '' }, { endpoint: 'secret' }, { contents: [] }, { generationConfig: { temperature: NaN } },
     { generationConfig: { maxOutputTokens: 2 ** 32 } }, { generationConfig: { thinkingConfig: { thinkingLevel: 'secret' } } },

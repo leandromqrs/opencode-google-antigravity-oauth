@@ -17,6 +17,9 @@ const finishReasons = ['FINISH_REASON_UNSPECIFIED', 'STOP', 'MAX_TOKENS', 'SAFET
 const candidateMetadataFields = ['score', 'avgLogprobs', 'logprobsResult', 'safetyRatings', 'citationMetadata', 'groundingMetadata', 'urlContextMetadata'];
 const thinkingLevels = ['THINKING_LEVEL_UNSPECIFIED', 'LOW', 'MEDIUM', 'HIGH', 'MINIMAL', 'EXTRA_HIGH', 'MAX', 'XHIGH'];
 const usageFields = ['promptTokenCount', 'candidatesTokenCount', 'totalTokenCount', 'toolUsePromptTokenCount', 'thoughtsTokenCount', 'cachedContentTokenCount'];
+const usageDetailFields = ['promptTokensDetails', 'cacheTokensDetails', 'cacheWriteTokensDetails', 'candidatesTokensDetails', 'toolUsePromptTokensDetails'];
+const billableFields = ['billablePromptUsage', 'billableCachedContentUsage'];
+const usageKeys = [...usageFields, ...usageDetailFields, ...billableFields, 'trafficType'];
 
 // The base error module is cached by the host across reloads, so the diagnostic detail lives in this subclass.
 class DetailedInferenceError extends OfflineInferenceError {
@@ -73,6 +76,49 @@ function list(value: unknown, max: number, nonempty = false): unknown[] {
 function int32(value: unknown): number {
   if (typeof value !== 'number' || !Number.isInteger(value) || value < -2_147_483_648 || value > 2_147_483_647) fail();
   return value;
+}
+
+function tokenCount(value: unknown): number {
+  const count = int32(value);
+  if (count < 0) fail();
+  return count;
+}
+
+function validateEnum(value: unknown): void {
+  if (typeof value === 'string') identifier(value);
+  else int32(value);
+}
+
+function usageCounts(value: unknown): Record<string, number> | undefined {
+  const usage = object(value);
+  keys(usage, usageKeys);
+  const counts: Record<string, number> = {};
+  for (const [key, field] of Object.entries(usage)) {
+    if (usageFields.includes(key)) {
+      counts[key] = tokenCount(field);
+      continue;
+    }
+    if (key === 'trafficType') {
+      validateEnum(field);
+      continue;
+    }
+    if (billableFields.includes(key)) {
+      const billable = object(field);
+      keys(billable, ['textCount', 'imageCount', 'videoDurationSeconds', 'audioDurationSeconds']);
+      for (const count of Object.values(billable)) tokenCount(count);
+      continue;
+    }
+    for (const item of list(field, 1024)) {
+      const detail = object(item);
+      keys(detail, key === 'cacheWriteTokensDetails' ? ['modality', 'tokenCount', 'ttl'] : ['modality', 'tokenCount']);
+      if (Object.hasOwn(detail, 'modality')) validateEnum(detail.modality);
+      if (Object.hasOwn(detail, 'ttl')) text(detail.ttl, true);
+      if (Object.hasOwn(detail, 'tokenCount')) tokenCount(detail.tokenCount);
+    }
+  }
+  // A metadata-only trailer is not a new cumulative usage snapshot.
+  if (Object.keys(counts).length === 0 && Object.keys(usage).length > 0) return undefined;
+  return counts;
 }
 
 function json(value: unknown, limit = MAX_BYTES): JsonValue {
@@ -249,11 +295,8 @@ export function convertInferenceResponse(value: unknown): InferenceChunk {
   }))) : [];
   const result: InferenceChunk = { candidates };
   if (Object.hasOwn(response, 'usageMetadata')) {
-    responseLocation('usage', () => {
-      const usage = object(response.usageMetadata); keys(usage, usageFields);
-      result.usage = {};
-      for (const [key, v] of Object.entries(usage)) { const n = int32(v); if (n < 0) fail(); result.usage[key] = n; }
-    });
+    const counts = responseLocation('usage', () => usageCounts(response.usageMetadata));
+    if (counts !== undefined) result.usage = counts;
   }
   // Empty frames carry no content; the stream still has to end with a finish reason to be accepted.
   if (Object.hasOwn(wrapper, 'metadata')) responseLocation('metadata', () => object(wrapper.metadata));
